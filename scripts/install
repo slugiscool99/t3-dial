@@ -1,0 +1,108 @@
+#!/bin/sh
+# Installs or updates the Mac helper and starts it now and at every login.
+# npx t3-dial [status | uninstall]
+set -eu
+
+label=${T3_DIAL_LABEL:-local.t3-dial}
+home=${T3_DIAL_HOME:-$HOME/Library/Application Support/T3 Dial}
+agent="$HOME/Library/LaunchAgents/$label.plist"
+log="$HOME/Library/Logs/$label.log"
+uv_version=0.14.0
+
+fail() { echo "$*" >&2; exit 1; }
+[ "$(uname)" = Darwin ] || fail "T3 Dial needs a Mac."
+[ "$(id -u)" != 0 ] || fail "Run this without sudo."
+
+stop() {
+  launchctl remove "$label" 2>/dev/null || true
+  # launchd returns before the helper has let go of the USB port.
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    launchctl list "$label" >/dev/null 2>&1 || return 0
+    sleep 1
+  done
+  fail "The old helper did not stop. Try again."
+}
+
+case "${1:-install}" in
+  install) ;;
+  status)
+    launchctl list "$label" >/dev/null 2>&1 || fail "T3 Dial is not running."
+    echo "T3 Dial is running. Log: $log"
+    [ ! -f "$log" ] || tail -5 "$log"
+    exit ;;
+  uninstall)
+    stop
+    rm -f "$agent" "$log"
+    # Only delete a folder this script made.
+    [ ! -f "$home/app/background.py" ] || rm -rf "$home"
+    echo "T3 Dial is uninstalled."
+    exit ;;
+  *) fail "Usage: npx t3-dial [status | uninstall]" ;;
+esac
+
+# npx runs this file through a link.
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
+done
+source=$(cd "$(dirname "$self")/.." && pwd)
+
+# Build the new copy beside the old one, so a failed update changes nothing.
+echo "Setting up T3 Dial…"
+new="$home/app.new"
+rm -rf "$new"
+mkdir -p "$new" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+for file in "$source"/*.py; do
+  case ${file##*/} in test_*) ;; *) cp "$file" "$new/" ;; esac
+done
+
+cp "$source/package.json" "$new/"
+
+# A private Python, so updates to the Mac's own Python cannot break the dial.
+export UV_PYTHON_INSTALL_DIR="$home/python" UV_CACHE_DIR="$home/cache" UV_NO_CONFIG=1
+uv="$home/bin/uv"
+if [ "$("$uv" --version 2>/dev/null | cut -d' ' -f2)" != "$uv_version" ]; then
+  curl -fsSL "https://astral.sh/uv/$uv_version/install.sh" -o "$new/uv.sh" || fail "Could not download. Check your connection."
+  UV_UNMANAGED_INSTALL="$home/bin" sh "$new/uv.sh" --quiet
+  rm "$new/uv.sh"
+fi
+"$uv" venv --quiet --managed-python --python 3.13 "$new/.venv"
+"$uv" pip install --quiet --python "$new/.venv/bin/python" -r "$source/requirements.txt"
+(cd "$new" && .venv/bin/python -c "import background, dial")
+rm -rf "$home/cache"
+
+stop
+rm -rf "$home/app"
+mv "$new" "$home/app"
+# macOS lists this app, not Python, under Privacy & Security.
+rm -rf "$home/T3 Dial.app"
+cp -R "$source/T3 Dial.app" "$home/"
+python="$home/app/.venv/bin/python"
+
+echo "Looking for your dial…"
+if "$python" "$home/app/background.py" pair; then found=yes; else found=no; fi
+
+"$python" - "$agent" "$label" "$home/T3 Dial.app/Contents/MacOS/T3 Dial" "$python" "$home/app/background.py" "$log" <<'PY'
+import plistlib, sys
+path, label, *command = sys.argv[1:]
+with open(path, "wb") as file:
+    plistlib.dump({"Label": label, "ProgramArguments": command, "RunAtLoad": True, "KeepAlive": True,
+                   "ProcessType": "Interactive", "LimitLoadToSessionType": "Aqua"}, file)
+PY
+: > "$log"
+launchctl enable "gui/$(id -u)/$label"
+launchctl bootstrap "gui/$(id -u)" "$agent"
+
+if [ $found = yes ]; then
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if grep -q "^Connected:" "$log"; then
+      echo "Done. Your dial is connected, and it will work whenever you plug it in."
+      echo "If macOS asks to let T3 Dial read a folder, choose Allow so project icons can show."
+      exit
+    fi
+    sleep 1
+  done
+  fail "The dial was found, but the helper has not connected. See $log"
+fi
+echo "Installed, but no dial answered. Plug it in and it should connect. If not, run this again."

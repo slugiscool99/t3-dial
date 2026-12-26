@@ -1,0 +1,31 @@
+{
+  "name": "t3-dial",
+  "version": "0.2.3",
+  "description": "Installs the Mac helper for T3 Dial, a desk knob for T3 Code",
+  "firmware": 6,
+  "repository": "github:slugiscool99/t3-dial",
+  "os": [
+    "darwin"
+  ],
+  "bin": {
+    "t3-dial": "scripts/install"
+  },
+  "files": [
+    "scripts/install",
+    "T3 Dial.app",
+    "requirements.txt",
+    "activity.py",
+    "background.py",
+    "dial.py",
+    "dictation.py",
+    "icons.py",
+    "link.py",
+    "live_status.py",
+    "menu.py",
+    "pages.py",
+    "reader.py",
+    "remote.py",
+    "screen.py",
+    "sessions.py"
+  ]
+}

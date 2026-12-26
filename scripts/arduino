@@ -1,0 +1,20 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")/.."
+export ARDUINO_DIRECTORIES_DATA="$PWD/.local/data"
+export ARDUINO_DIRECTORIES_USER="$PWD/.local/user"
+export ARDUINO_BOARD_MANAGER_ADDITIONAL_URLS=https://espressif.github.io/arduino-esp32/package_esp32_index.json
+cli=.local/arduino-cli
+board='esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc,FlashSize=16M,PSRAM=opi,PartitionScheme=app3M_fat9M_16MB'
+case "${1:-build}" in
+  setup)
+    mkdir -p .local
+    curl -fsSL https://downloads.arduino.cc/arduino-cli/arduino-cli_latest_macOS_ARM64.tar.gz | tar -xz -C .local arduino-cli
+    "$cli" core update-index
+    "$cli" core install esp32:esp32@3.3.8
+    "$cli" lib install 'GFX Library for Arduino@1.6.7'
+    ;;
+  build) "$cli" compile --fqbn "$board" --output-dir .local/build firmware ;;
+  upload) "$cli" upload -p "${2:?Specify the ESP32 port}" --fqbn "$board" --input-dir .local/build firmware ;;
+  *) exit 2 ;;
+esac
