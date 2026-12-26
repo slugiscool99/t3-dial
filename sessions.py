@@ -28,6 +28,7 @@ class Session:
     updated: str
     icon: tuple | None = None
     prs: tuple = ()  # URLs of pull requests that were open at the last check.
+    pulls: tuple = ()  # (number, state) of each pull request to draw. See pull_state().
     git: bool = False
     unread: bool = False  # Finished since it was last open in T3.
 
@@ -39,6 +40,20 @@ class Session:
     def look(self):
         """The state to draw. T3 marks a finished thread Done until it is opened."""
         return "done" if self.unread and self.status == "completed" else self.status
+
+
+def pull_state(snapshot):
+    """How to draw a pull request, from what T3 last saw on GitHub. None hides one that was closed."""
+    s = snapshot or {}
+    if s.get("state") in ("merged", "closed"):
+        return "merged" if s["state"] == "merged" else None
+    if s.get("mergeability") == "conflicting" or s.get("checksState") == "failing" or s.get("reviewDecision") == "changes-requested":
+        return "broken"
+    if s.get("isDraft"):
+        return "draft"
+    if not s or s.get("checksState") == "pending" or s.get("reviewDecision") == "review-required":
+        return "pending"
+    return "ready"
 
 
 # The card in the rightmost slot, which starts a thread instead of showing one.
@@ -310,4 +325,4 @@ class Browser:
         if t == NEW:
             activity = "", "Press to choose a project", ""
         return (t.project, t.title, t.look, self.index,
-                tuple((x.look, x.project, x.icon) for x in (*self.items, NEW)), notice, self.number, t.icon, activity)
+                tuple((x.look, x.project, x.icon) for x in (*self.items, NEW)), notice, self.number, t.icon, activity, t.pulls)

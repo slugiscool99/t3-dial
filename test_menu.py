@@ -39,7 +39,8 @@ def thread(status="completed", prs=(), git=True):
 
 def pr(**changes):
     node = dict(isResolved=False, path="src/a.py", line=3,
-                comments={"nodes": [dict(author={"login": "maya"}, bodyText="Fix\nthis", url="c1")]})
+                comments={"nodes": [dict(author={"login": "maya"}, bodyText="Fix\nthis", url="c1")]},
+                last={"totalCount": 1, "nodes": [{"viewerDidAuthor": False}]})
     base = dict(number=7, title="PR", state="OPEN", isDraft=False, mergeable="MERGEABLE",
                 mergeStateStatus="CLEAN", reviewDecision=None, headRefOid="abc", baseRefName="main",
                 commits={"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]},
@@ -227,8 +228,11 @@ class MenuTests(unittest.TestCase):
     def test_fix_comment_sends_link_not_text(self, load, ask):
         menu = self.opened(prs=(URL,))
         choose(menu, "Comments")
-        self.assertEqual(menu.page().body, "Fix this")
-        choose(menu, "Fix it")
+        self.assertIn("Fix this", menu.page().body)
+        self.assertEqual((menu.page().header, menu.page().button, menu.page().place), ("a.py:3", "Fix it", ""))
+        menu.tap(0)  # Swiping must never send anything.
+        ask.assert_not_called()
+        menu.press(0)
         self.assertIn("c1", ask.call_args.args[1])
         self.assertNotIn("Fix this", ask.call_args.args[1])
 
@@ -409,6 +413,17 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(pr(commits=failed, mergeStateStatus="BLOCKED").problem, "Checks failed")
         self.assertEqual(pr().warning, "1 open comment")
         self.assertEqual(pr().comments[0].place, "a.py:3")
+
+    def test_answered_comments_are_not_open(self):
+        def left(count, mine):
+            node = dict(isResolved=False, path="a.py", line=3,
+                        comments={"nodes": [dict(author={"login": "maya"}, bodyText="Fix", url="c1")]},
+                        last={"totalCount": count, "nodes": [{"viewerDidAuthor": mine}]})
+            found = pr(reviewThreads={"pageInfo": {"hasNextPage": False}, "nodes": [node]})
+            return len(found.comments), found.warning
+        self.assertEqual(left(2, True), (0, ""))
+        self.assertEqual(left(3, False), (1, "1 open comment"))  # The reviewer wrote back.
+        self.assertEqual(left(1, True), (1, "1 open comment"))   # A comment of one's own, with no reply yet.
 
     @patch("sessions.subprocess.run")
     def test_opens_threads_started_from_the_cli(self, run):
@@ -620,11 +635,51 @@ class MessageTests(unittest.TestCase):
         menu.press(0)  # Nothing to choose.
         self.assertEqual(labels(menu), ["Back", "Couldn’t reach T3"])
 
-    def test_comments_start_after_back(self):
+    def comments(self, *texts):
         menu = Menu(Now())
         menu.open(thread(), 0)
-        menu.push(Comments(menu, pr()))
-        self.assertEqual(([x.label for x in menu.page().items], menu.page().index), (["Back", "Fix it"], 1))
+        found = tuple(remote.Comment("maya", f"a.py:{i}", x, f"c{i}") for i, x in enumerate(texts, 1))
+        menu.push(Comments(menu, replace(pr(), comments=found)))
+        return menu
+
+    @patch("remote.ask")
+    def test_comments_start_with_a_list(self, ask):
+        menu = self.comments("First", "Second")
+        first = "t", menu.page()
+        self.assertEqual((first[1].header, first[1].button, first[1].hint), ("2 comments", "Fix all", "Crank left to go back"))
+        self.assertIn("First", first[1].body)
+        self.assertIn("Second", first[1].body)
+        menu.turn(2, 1)
+        page = menu.page()
+        self.assertEqual((page.header, page.place, page.button), ("a.py:2", "2 of 2", "Fix this one"))
+        self.assertNotIn("First", page.body)
+        # A press aimed at one page must not fix another.
+        self.assertFalse(dial.same_card(first, ("t", page)))
+        menu.turn(9, 1)
+        self.assertEqual(menu.page(), page)
+        menu.press(1)
+        self.assertIn("c2", ask.call_args.args[1])
+        menu = self.comments("First", "Second")
+        menu.press(1)
+        self.assertIn("every open thread", ask.call_args.args[1])
+
+    def test_long_comment_list_scrolls_before_the_pages(self):
+        menu = self.comments(*["word " * 60] * 4)
+        stops = len(menu.page().items)
+        self.assertGreater(stops, 2)
+        menu.turn(stops - 1, 1)
+        self.assertEqual((menu.page().step[0], menu.page().index), (0, stops - 1))
+        menu.turn(1, 1)
+        self.assertEqual((menu.page().step[0], menu.page().index), (1, 0))
+        menu.turn(-1, 1)
+        self.assertEqual((menu.page().step[0], menu.page().index), (0, stops - 1))
+        # A swipe that runs on past the start does not leave. A turn after a pause does.
+        menu.turn(-(stops - 1), 2)
+        for now in (2.2, 2.4, 2.6):
+            menu.turn(-1, now)
+        self.assertEqual(len(menu.screens), 2)
+        menu.turn(-1, 3)
+        self.assertEqual(len(menu.screens), 1)
 
     def test_new_messages_arrive_while_reading(self):
         add = self.source(("assistant_message", "One"), ("user_message", "Go"))

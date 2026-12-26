@@ -1,6 +1,6 @@
 {
   "name": "t3-dial",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Installs the Mac helper for T3 Dial, a desk knob for T3 Code",
   "firmware": 6,
   "repository": "github:slugiscool99/t3-dial",

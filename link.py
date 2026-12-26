@@ -58,9 +58,8 @@ class Link:
         parts, place = [], None
         old = self.place
         if threads:
-            project, title, state, index, _, notice, _, _, *rest = card
-            activity = rest[0] if rest else None
-            image = screen.background(project, title, state, index, threads, notice, activity, False)
+            project, title, state, index, _, notice, _, _, activity, pulls = card + (None, ())[len(card) - 8:]
+            image = screen.background(project, title, state, index, threads, notice, activity, pulls, False)
             size, y = screen.ICON_ROW
             colors = [screen.rgb565(*ImageColor.getrgb(screen.STATES.get(t[0], screen.STATES["idle"])[1]))
                       for t in threads]

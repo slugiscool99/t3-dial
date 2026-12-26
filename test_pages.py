@@ -5,6 +5,8 @@ import unittest
 import zlib
 from unittest.mock import Mock
 
+from PIL import ImageColor
+
 from link import Link
 from menu import Item, Page
 import pages
@@ -72,6 +74,24 @@ class PageTests(unittest.TestCase):
         self.assertEqual(list(data[20:]), [5, 1, 6, 3, 7, 1, 8, 4])
         data = pages.wheel(Page("menu", "T", "", (Item("back", "Back"), Item("open", "Show"))), [0, 1], 0, True)
         self.assertEqual(list(data[20:]), [0, 8, 1, 4])
+
+    def test_pull_requests_follow_the_project_name(self):
+        def card(name, *pulls):
+            return screen.render(name, "Title", "idle", 0, (("idle", name, None),), pulls=pulls).crop((60, 120, 420, 150))
+        def has(image, color):
+            want = ImageColor.getrgb(color)
+            return any(max(abs(a - b) for a, b in zip(want, p)) < 12 for p in image.get_flattened_data())
+        for state, (color, *_) in screen.PULLS.items():
+            self.assertTrue(has(card("Project", (7, state)), color), state)
+        plain = card("Project")
+        self.assertFalse(has(plain, screen.PULLS["ready"][0]))
+        # A long name gives way, and nothing runs off the glass.
+        many = [(n, "ready") for n in range(12340, 12349)]
+        image = card("A very long project name " * 4, *many)
+        self.assertTrue(has(image, screen.PULLS["ready"][0]))
+        self.assertGreaterEqual(image.convert("L").point(lambda v: 255 * (v > 40)).getbbox()[0], 15)
+        page = Page("menu", "Title", "", (Item("a", "A"),), project="Project", title="Actions", pulls=((12, "merged"),))
+        self.assertTrue(has(pages.background(page).crop((60, 80, 420, 112)), screen.PULLS["merged"][0]))
 
     def test_menu_names_the_thread_above_the_choices(self):
         for title in ("Short", "A title long enough to need two whole lines", LONG, "x" * 300):

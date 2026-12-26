@@ -123,21 +123,28 @@ def background(page, end=360):
         c.text(352, fit(page.header, header, 330), header, screen.MUTED)
         return c.image
     if page.kind == "reader":
-        name, tint = page.header, VOICES[page.voice or "agent"][0]
+        name, tint = fit(page.header, font(19, "Bold"), 170), VOICES[page.voice or "agent"][0]
         step, total, *_ = page.step
         bold, small = font(19, "Bold"), font(17, "Medium")
-        place = f"{step + 1} of {total}" if total > 1 else ""
+        place = page.place if page.place is not None else f"{step + 1} of {total}" if total > 1 else ""
         chip = bold.getlength(name) + 30
         left = 240 - (chip + (10 + small.getlength(place) if place else 0)) / 2
         # The user's name is solid, so the two sides differ by more than color.
         solid = page.voice == "user"
         c.box(left, 50, left + chip, 82, tint if solid else screen.tint(tint))
+        label = font(20, "Semibold")
+        if page.button:
+            # Just below the text, which the dial draws down to row 408.
+            half = label.getlength(page.button) / 2 + 22
+            c.box(240 - half, 411, 240 + half, 446, accent)
         # More notches than this would run together. The light still shows the place.
         c.gauge(page.title, accent, end, [VOICES[v][0] for v in page.voices] if len(page.voices) <= NOTCHES else ())
         c.text(66, name, bold, screen.INK if solid else tint, left + chip / 2)
         if place:
             c.text(66, place, small, screen.MUTED, left + chip + 10 + small.getlength(place) / 2)
-        c.text(434, page.hint, font(15), "#626d80")
+        if page.button:
+            c.text(428, page.button, label, screen.INK)
+        c.text(459 if page.button else 434, page.hint, font(14 if page.button else 15), "#626d80")
         return c.image
     if page.kind == "question":
         c.ring([accent if x.checked else screen.QUIET for x in page.items])

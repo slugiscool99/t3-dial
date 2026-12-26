@@ -68,9 +68,9 @@ def draw(code, page):
     return image
 
 
-def card(title, index, activity=None):
+def card(title, index, activity=None, pulls=()):
     state, project, art = THREADS[index]
-    return screen.render(project, title, state, index, tuple(THREADS), icon=art, activity=activity)
+    return screen.render(project, title, state, index, tuple(THREADS), icon=art, activity=activity, pulls=pulls)
 
 
 def actions(voice="off", current=None):
@@ -78,13 +78,12 @@ def actions(voice="off", current=None):
                               (remote.Comment("sam", "cart.ts:88", "Should this also clear the saved coupon?", PR + "#1"),
                                remote.Comment("sam", "cart.ts:120", "Name this retryPayment.", PR + "#2")), False)
     stub = SimpleNamespace(thread=Session("1", SHOP[0], "Keep cart if payment fails", "completed", "", "", SHOP[1],
-                                          (PR,), True),
+                                          (PR,), ((42, "ready"),), True),
                            voice=SimpleNamespace(state=voice, live=voice == "on", error=""),
                            load=lambda key, work, into: into.update({key: pull}))
     found = menu.Actions(stub)
     found.current = current
     comments = menu.Comments(stub, pull)
-    comments.turn(1)
     return found.page(), comments.page()
 
 
@@ -119,7 +118,7 @@ def main():
         "working": card("Rotate icons with the knob", 0,
                         ("The icons lag behind fast turns, so I'm moving their animation onto the dial.", "Editing", "deck.h")),
         "needs-input": card("Add a forecast endpoint", 4),
-        "done": card("Keep cart if payment fails", 5, (preview(SUMMARY), "", "64% context left")),
+        "done": card("Keep cart if payment fails", 5, (preview(SUMMARY), "", "64% context left"), ((42, "ready"),)),
         "new-thread": card(NEW.title, 8, ("", "Press to choose a project", "")),
         "actions": draw(code, menu_page),
         "dictate": draw(code, actions("on", "dictate")[0]),

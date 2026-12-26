@@ -74,8 +74,8 @@ These use made-up threads.
 | **Working**, with the current step | **Needs input** | **Done**, with the context left |
 | ![A menu with Back selected](docs/images/actions.png) | ![A conversation, at message 7 of 7](docs/images/messages.png) | ![A menu that says Listening, press to send](docs/images/dictate.png) |
 | **Actions**, after a press | **Read messages** | **Dictate**, after a press and hold |
-| ![A question with Metric selected](docs/images/question.png) | ![A review comment with a Fix this one button](docs/images/comments.png) | ![A card with a plus](docs/images/new-thread.png) |
-| **Answer a question** | **Fix a review comment** | **Start a thread** |
+| ![A question with Metric selected](docs/images/question.png) | ![Two review comments in a list, with a Fix all button below](docs/images/comments.png) | ![A card with a plus](docs/images/new-thread.png) |
+| **Answer a question** | **Fix review comments** | **Start a thread** |
 
 ## Controls
 
@@ -83,6 +83,7 @@ These use made-up threads.
 - **Rotate** one click to switch one thread in T3 Code. The order matches T3's sidebar, with the top of its list just left of the New thread card. Turn counterclockwise to move down the list: pinned threads, then the rest from newest to oldest, then working threads. Threads that need input stay in their normal place. Threads dragged in the sidebar keep their position. Turning past either end wraps around. Fast turns update the dial while T3 follows the final selection after a 140 ms pause.
 - **Read the ring** to see every thread at once. Each mark is one thread: blue is working, amber needs input, green is done, red failed and gray is everything else. As in T3, a finished thread stays marked Done until you open it. Turning to it opens it on the Mac, which clears the mark. The small plus at the right end is the New thread card. The large mark is the card on screen.
 - **Look beside the icon** to see which projects are next. The faded icons are the two threads on either side. They slide as you turn, and stop at the ends of the list.
+- **See pull requests** after the project name. A green icon is ready to merge, amber is waiting on checks or a review, and a red cross has failing checks, conflicts or requested changes. Gray is a draft and purple is merged. Closed ones are hidden. When there are more than fit, the rest are counted, such as +2. The states are the ones T3 last saw on GitHub.
 - **Watch** a working thread. Its card shows the agent's latest message and current step, such as the file it is reading or the command it is running. Activity refreshes every half second. The helper checks all displayed threads for status changes every 100 ms.
 - **Read** a finished thread. Its card shows the start of the agent's last message. If the message has a table, the card shows its first rows.
 - **Press the knob or tap the card** to open the thread's actions. Back is selected, so a second press closes them. Turn clockwise for Dictate, Read messages and the rest. If the thread is waiting on a question, this opens the question instead.
@@ -102,7 +103,7 @@ The menu keeps the project icon, project name and thread title at the top. The a
 - **Dictate** starts T3's dictation, the same as holding the knob.
 - **Read messages** shows the conversation, starting with the newest message.
 - **Create PR** asks the thread's agent to commit, push and open one. It appears when the thread has no open pull request.
-- **Comments** shows each unresolved review comment. Press one to have the agent fix it, or choose Fix all.
+- **Comments** lists the open review comments. One leaves the list when it is resolved or your GitHub account replies, and returns if the reviewer writes back. Press to have the agent fix them all. Turn or swipe to scroll down the list, then on to a page for each comment, where a press fixes only that one. Turn left from the start of the list to go back.
 - **Merge PR** merges on GitHub with the repo's default method after a confirmation that starts on Cancel. It merges only the commit that was checked, and branch protection still applies. Drafts, conflicts and blocked pull requests cannot be merged from the dial.
 - **Settle** settles the thread and removes it from the dial right away. T3 opens the next card shown on the dial. Threads settled on the Mac leave just as quickly. It is hidden while the agent is working.
 - **Compact** has the agent summarize the conversation to free up its context. If it is working, this waits for the current turn to end.

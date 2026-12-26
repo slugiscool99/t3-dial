@@ -41,6 +41,9 @@ class Page:
     title: str = ""       # For menus: written along the top, in the arc that shows how far down the list this is.
     project: str = ""     # For menus, which keep the heading of the thread's card.
     icon: tuple | None = None
+    pulls: tuple = ()     # For menus: the thread's pull requests, as (number, state).
+    button: str = ""      # What a press does on a page to read, if not going back.
+    place: str | None = None  # Beside the name on a page to read. By default, which of how many.
 
 
 def plural(count, word):
@@ -76,7 +79,7 @@ class Screen:
     def page(self):
         thread = self.menu.thread
         return Page(self.kind, self.header(), self.body(), self.items(), self.index, self.tone,
-                    hint=self.hint, title=self.title, project=thread.project, icon=thread.icon)
+                    hint=self.hint, title=self.title, project=thread.project, icon=thread.icon, pulls=thread.pulls)
 
     def at_back(self):
         """True on a Back that starts the list. Turning left from there leaves too."""
@@ -383,40 +386,77 @@ class Merge(Screen):
     def press(self, item):
         if item.id == "back":
             return self.menu.back()
-        self.menu.run(f"Merging #{self.pr.number}", lambda: remote.merge(self.pr))
+        self.menu.run(f"Merging #{self.pr.number}", self.merge)
+
+    def merge(self):
+        text = remote.merge(self.pr)
+        if text == "Merged":
+            self.menu.merged.add(self.pr.url)
+        return text
 
 
 class Comments(Screen):
-    kind = "text"
+    """Every comment in one list, then a page for each. A press fixes what is on screen.
+    Turning left from the start goes back. A tap does nothing, so swiping is safe."""
+    kind = "reader"
+    title = "Comments"
 
     def __init__(self, menu, pr):
         super().__init__(menu)
         self.pr = pr
+        self.number = self.part = self.scroll = 0
+        self.pages = [(c, c.place, f"**{c.author}**\n\n{c.text or '(No text)'}") for c in pr.comments]
+        if len(self.pages) > 1:
+            listed = "\n".join(f"- **{c.place}** {c.text or '(No text)'}" for c in pr.comments)
+            self.pages.insert(0, (None, plural(len(pr.comments), "comment"), listed))
 
-    def items(self):
-        count = len(self.pr.comments)
-        everything = (Item("all", "Fix all"),) if count > 1 else ()
-        return (Item("back", "Back"),) + everything + tuple(
-            Item(c.url, "Fix this one" if count > 1 else "Fix it") for c in self.pr.comments)
-
-    def comment(self):
-        return next((c for c in self.pr.comments if c.url == self.items()[self.index].id), None)
-
-    def header(self):
-        c = self.comment()
-        return f"{c.author}  ·  {c.place}" if c else f"PR #{self.pr.number}"
+    def parts(self):
+        return reader.parts(self.pages[self.number][2])
 
     def body(self):
-        c = self.comment()
-        if c:
-            return c.text or "(No text)"
-        return "" if self.items()[self.index].id == "back" else \
-            plural(len(self.pr.comments), "open comment") + ". Turn to read them."
+        return self.parts()[self.part]
 
-    def press(self, item):
-        if item.id == "back":
-            return self.menu.back()
-        thread, url, comment = self.menu.thread.id, self.pr.url, self.comment()
+    def items(self):
+        return tuple(Item(str(i), "") for i in range(reader.stops(self.body())))
+
+    @property
+    def index(self):
+        return self.scroll
+
+    def turn(self, delta):
+        """Scroll down this page and on to the next, or back up."""
+        for _ in range(abs(delta)):
+            if delta > 0:
+                if self.scroll + 1 < len(self.items()):
+                    self.scroll += 1
+                elif self.part + 1 < len(self.parts()):
+                    self.part, self.scroll = self.part + 1, 0
+                elif self.number + 1 < len(self.pages):
+                    self.number, self.part, self.scroll = self.number + 1, 0, 0
+            elif self.scroll:
+                self.scroll -= 1
+            elif self.part or self.number:
+                if self.part:
+                    self.part -= 1
+                else:
+                    self.number -= 1
+                    self.part = len(self.parts()) - 1
+                self.scroll = len(self.items()) - 1
+
+    def at_back(self):
+        return self.number == self.part == self.scroll == 0
+
+    def page(self):
+        comment, name, _ = self.pages[self.number]
+        several = len(self.pages) > 1
+        return Page(self.kind, name, self.body(), self.items(), self.scroll, self.tone,
+                    (self.number, len(self.pages), self.part, len(self.parts())), "agent", ("agent",) * len(self.pages),
+                    self.hint, self.title,
+                    button="Fix all" if not comment else "Fix this one" if several else "Fix it",
+                    place=f"{self.number} of {len(self.pages) - 1}" if comment and several else "")
+
+    def press(self, item=None):
+        thread, url, comment = self.menu.thread.id, self.pr.url, self.pages[self.number][0]
         self.menu.run("Sending to the agent", lambda: remote.fix_comments(thread, url, comment),
                       "Agent is on it")
 
@@ -501,6 +541,7 @@ class Menu:
         self.leaving = False  # The running action removes its thread from the list.
         self.left = None      # The thread it removed.
         self.made = None      # The thread it created.
+        self.merged = set()   # Links to pull requests merged from here. T3 can take minutes to notice.
         self.folders = ()     # Limits new threads to these projects.
 
     @property
@@ -572,8 +613,11 @@ class Menu:
                 self.ended = now
         elif delta > 0:
             screen.turn(delta)
-        elif not stay and now - self.ended >= END_SECONDS:
-            self.back()
+        elif not stay:
+            # A swipe can run on past the start, so leave only after a pause.
+            ready, self.ended = now - self.ended >= END_SECONDS, now
+            if ready:
+                self.back()
 
     def leave(self, now):
         """The dial turned past Back, and is already sliding the menu away."""
@@ -594,11 +638,11 @@ class Menu:
         screen.press(screen.items()[screen.index])
 
     def tap(self, now):
-        """Choose, like a press. A question goes back, and a conversation ignores it."""
+        """Choose, like a press. A question goes back, and pages to read ignore it."""
         self.touched = now
         if isinstance(self.screens[-1], Ask):
             self.back()
-        elif not isinstance(self.screens[-1], Reading):
+        elif not isinstance(self.screens[-1], (Reading, Comments)):
             self.press(now)
 
     def sync(self, items):

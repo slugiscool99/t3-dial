@@ -18,7 +18,7 @@ from live_status import LiveStatus
 import icons
 from link import Link
 import screen
-from menu import Menu, Page
+from menu import Comments, Menu, Page
 import pages
 from sessions import NEW, Browser, DesktopSelection, order_threads, scan, open_thread
 
@@ -40,9 +40,14 @@ def frame(card):
 
 
 def reading(old, new):
-    """True when both show steps to read. A press means the same on any of them."""
-    return bool(old and old[0] == new[0] and all(isinstance(x[1], Page) and x[1].kind == "reader"
-                                                 for x in (old, new)))
+    """True when both show steps to read, and a press means the same on them.
+
+    That is any part of a conversation, but only one page of comments, since a press fixes that one.
+    """
+    if not (old and old[0] == new[0] and all(isinstance(x[1], Page) and x[1].kind == "reader" for x in (old, new))):
+        return False
+    a, b = old[1], new[1]
+    return a.title == b.title and (a.title != Comments.title or a.step[0] == b.step[0])
 
 
 def same_card(old, new):
@@ -78,6 +83,8 @@ def send_frame(usb, number, payload):
 def run(usb, paths, pool, desktop=None, menu=None, live=None):
     browser = Browser()
     menu = menu or Menu()
+    if live:
+        live.merged = menu.merged
     menu.folders = paths
     activity = Activity()
     cache = {}
@@ -177,7 +184,7 @@ def run(usb, paths, pool, desktop=None, menu=None, live=None):
             try:
                 delta = link.turn(line)
                 if menu.active:
-                    menu.turn(delta, now, stay=link.moving and pages.animated(menu.page()))
+                    menu.turn(delta, now, stay=link.moving and pages.animated(menu.page()) and menu.page().kind != "reader")
                     spinning_until = 0 if menu.active else now + .3
                     continue
                 if now < spinning_until:

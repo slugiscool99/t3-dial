@@ -287,12 +287,12 @@ class Canvas:
 
 
 def render(project, title, state, index, threads, notice="", number=None, icon=None,
-           activity=None):
+           activity=None, pulls=()):
     """Draw one thread. Each entry in threads is its (state, project, icon).
 
     Current firmware draws the icons itself, so they can follow the knob.
     """
-    image = background(project, title, state, index, threads, notice, activity).copy()
+    image = background(project, title, state, index, threads, notice, activity, pulls).copy()
     size, y = ICON_ROW
     c = Canvas(image)
     if threads:
@@ -303,7 +303,7 @@ def render(project, title, state, index, threads, notice="", number=None, icon=N
 
 
 @lru_cache(maxsize=4)
-def background(project, title, state, index, threads, notice, activity, marker=True):
+def background(project, title, state, index, threads, notice, activity, pulls=(), marker=True):
     """Everything but the icons, kept so that moving them stays fast."""
     label, accent = STATES.get(state, STATES["idle"])
     count = len(threads)
@@ -334,8 +334,7 @@ def background(project, title, state, index, threads, notice, activity, marker=T
         c.rails(half + (9 if pill else 5), accent)
     c.finish()
     c.curve(runs, 20)
-    name = font(20, "Semibold")
-    c.text(136, fit(project, name, 320), name, MUTED)
+    project_line(c, 136, project, pulls, font(20, "Semibold"), 320)
     if not count:
         # Nothing to turn through yet, only news about the helper itself.
         face, lines = title_lines(title)
@@ -445,11 +444,60 @@ def shade(value, light):
     return "#" + "".join(f"{round(n * light):02x}" for n in ImageColor.getrgb(value))
 
 
+# How each state of a pull request looks. The shapes are Lucide's, on a grid of 24: circles, then lines.
+FORK = ((18, 18, 3), (6, 6, 3)), (((6, 9), (6, 21)),)
+PULLS = {
+    "ready": ("#6de7b6", FORK[0], FORK[1] + (((13, 6), (16, 6), (17.4, 6.6), (18, 8), (18, 15)),)),
+    "draft": (MUTED, FORK[0], FORK[1] + (((18, 5), (18, 6)), ((18, 10), (18, 11)))),
+    "pending": ("#ffbf62", ((12, 12, 10),), (((12, 6), (12, 12), (16, 14)),)),
+    "broken": ("#ff786e", ((12, 12, 10),), (((9, 9), (15, 15)), ((15, 9), (9, 15)))),
+    "merged": ("#b794ff", FORK[0], FORK[1] + (tuple(
+        (15 - 9 * math.cos(math.radians(a)), 9 + 9 * math.sin(math.radians(a))) for a in range(0, 91, 10)),)),
+}
+
+
+@lru_cache(maxsize=32)
+def pull_icon(state, size):
+    """Draw the icon for a pull request as a mask."""
+    big = size * 8
+    unit, mask = big / 24, Image.new("L", (big, big))
+    draw, wide = ImageDraw.Draw(mask), 2.5 * big / 24
+    _, circles, lines = PULLS[state]
+    for x, y, r in circles:
+        r += 1.25
+        draw.ellipse([n * unit for n in (x - r, y - r, x + r, y + r)], outline=255, width=round(wide))
+    for line in lines:
+        draw.line([(x * unit, y * unit) for x, y in line], fill=255, width=round(wide), joint="curve")
+        for x, y in (line[0], line[-1]):
+            draw.ellipse([x * unit - wide / 2, y * unit - wide / 2, x * unit + wide / 2, y * unit + wide / 2], fill=255)
+    return mask.resize((size, size), Image.Resampling.LANCZOS)
+
+
+def project_line(c, y, project, pulls, face, width):
+    """Name the project, then its thread's pull requests as (number, state). A long name gives way to them."""
+    side, space = round(face.size * .9), round(face.size * .5)
+    for shown in range(min(3, len(pulls)), -1, -1):
+        more = f"+{len(pulls) - shown}" if len(pulls) > shown else ""
+        texts = [(state, f"#{number}") for number, state in pulls[:shown]] + ([(None, more)] if more else [])
+        wide = sum(space + (side + 3) * bool(state) + face.getlength(text) for state, text in texts)
+        if shown < 2 or width - wide >= min(face.getlength(project), width * .4):
+            break
+    project = fit(project, face, width - wide)
+    x = 240 - (face.getlength(project) + wide) / 2
+    for state, text in [(None, project)] + texts:
+        color = PULLS[state][0] if state else MUTED
+        if state:
+            c.image.paste(color, (round(x), round(y - side / 2)), pull_icon(state, side))
+            x += side + 3
+        long = face.getlength(text)
+        c.text(y, text, face, color, x + long / 2)
+        x += long + space
+
+
 def menu_heading(c, page):
     """Name the thread in less room than its card does, to leave more for the choices."""
     c.neighbors(66, 40, ((page.tone, page.project, page.icon),), 0)
-    name = font(17, "Semibold")
-    c.text(98, fit(page.project, name, 270), name, MUTED)
+    project_line(c, 98, page.project, page.pulls, font(17, "Semibold"), 270)
     face, lines, _ = paragraph(page.header, (25, 23, 21), 316, 32, "Bold")
     c.text(122, lines[0], face)
 

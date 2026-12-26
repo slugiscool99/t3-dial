@@ -318,7 +318,8 @@ def fix_comments(thread_id, url, comment=None):
     if comment:
         what = f"Address this review comment on {url}: {comment.url}"
     else:
-        what = f"Address the unresolved review comments on {url}. Read every open thread."
+        what = (f"Address the unresolved review comments on {url}. Read every open thread, "
+                "but skip those where this account already replied last.")
     ask(thread_id, what + " Check that each point is right before changing code. Push the fixes to "
                           "the pull request branch, reply on the comment, and resolve what you "
                           "fixed. If you disagree, reply with why and leave it open. Do not merge.")
@@ -334,7 +335,8 @@ query($owner: String!, $name: String!, $number: Int!) {
       reviewThreads(first: 100) {
         pageInfo { hasNextPage }
         nodes { isResolved path line comments(first: 1) {
-          nodes { author { login } bodyText url } } }
+          nodes { author { login } bodyText url } }
+          last: comments(last: 1) { totalCount nodes { viewerDidAuthor } } }
       }
     }
   }
@@ -366,12 +368,18 @@ def pull_request(url):
         raise ActionError("GitHub didn’t respond") from exc
 
 
+def replied(thread):
+    """True when this account answered last. A comment opens again if the reviewer writes back."""
+    last = thread["last"]
+    return last["totalCount"] > 1 and bool(last["nodes"]) and last["nodes"][0]["viewerDidAuthor"]
+
+
 def parse_pr(url, repo):
     pr = repo["pullRequest"]
     comments = []
     for thread in pr["reviewThreads"]["nodes"]:
         first = (thread["comments"]["nodes"] or [None])[0]
-        if thread["isResolved"] or not first:
+        if thread["isResolved"] or not first or replied(thread):
             continue
         place = thread["path"].rsplit("/", 1)[-1] + (f":{thread['line']}" if thread["line"] else "")
         comments.append(Comment((first["author"] or {}).get("login", "ghost"), place,

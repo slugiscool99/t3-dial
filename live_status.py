@@ -1,9 +1,10 @@
 """Follow run transitions independently of the slower CLI discovery pass."""
 from dataclasses import replace
+import json
 import sqlite3
 from urllib.parse import quote
 
-from sessions import HOME, millis, order_threads
+from sessions import HOME, millis, order_threads, pull_state
 
 POLL_SECONDS = 0.10
 STATES = {
@@ -24,6 +25,7 @@ class LiveStatus:
         self.conn = None
         self.next_check = 0
         self.reorder = False
+        self.merged = ()  # Links to pull requests merged from the dial, before T3 knows.
         self.made = {}  # Threads the dial created, until a scan lists them.
 
     def close(self):
@@ -58,6 +60,25 @@ class LiveStatus:
                       bool(completed and visited and millis(completed) > millis(visited)))
                 for key, status, completed, visited, pending in rows}
 
+    def pulls(self, items):
+        """Return each thread's (open links, pull requests to draw). Open ones come first."""
+        found = {}
+        for key, text in self.conn.execute(f"""
+            SELECT thread_id, json_extract(payload_json, '$.pullRequests')
+            FROM orchestration_v2_projection_threads WHERE thread_id IN ({','.join('?' for _ in items)})
+        """, [item.id for item in items]):
+            if text is None:
+                continue  # This T3 keeps them elsewhere. Leave what the scan found.
+            links, drawn = [], []
+            for pull in json.loads(text):
+                state = "merged" if pull["url"] in self.merged else pull_state(pull.get("snapshot"))
+                if state not in ("merged", None):
+                    links.append(pull["url"])
+                if state:
+                    drawn.append((pull["number"], state))
+            found[key] = tuple(links), tuple(sorted(drawn, key=lambda x: x[1] == "merged"))
+        return found
+
     def settled(self, items):
         """Find threads settled on the dial or the Mac since they were listed."""
         return {key for key, in self.conn.execute(f"""
@@ -81,7 +102,7 @@ class LiveStatus:
                            json_extract(payload_json, '$.deletedAt')) IS NULL
         """)
         return [replace(known[parent], id=key, title=title or "Untitled", status="idle", updated=updated or "",
-                        link=known[parent].link.rsplit("/", 1)[0] + "/" + quote(key, safe=""), prs=(), unread=False)
+                        link=known[parent].link.rsplit("/", 1)[0] + "/" + quote(key, safe=""), prs=(), pulls=(), unread=False)
                 for key, parent, title, updated in rows if parent in known and key not in known]
 
     def poll(self, items, now, *, scrolling=False, fresh=False, turning=None):
@@ -104,7 +125,7 @@ class LiveStatus:
             # New slots would move the others under the user's hand.
             new = made + ([] if scrolling else self.forks(items))
             items = [*items, *new]
-            statuses = self.read(items)
+            statuses, pulls = self.read(items), self.pulls(items)
             if not (scrolling if turning is None else turning):
                 gone = self.settled(items)
                 for key in gone:
@@ -124,6 +145,10 @@ class LiveStatus:
             status, unread = statuses.get(t.id, (None, False))
             if status and (status, unread) != (t.status, t.unread):
                 result[i] = replace(t, status=status, unread=unread)
+                changed = True
+            prs, drawn = pulls.get(t.id, (t.prs, t.pulls))
+            if (prs, drawn) != (t.prs, t.pulls):
+                result[i] = replace(result[i], prs=prs, pulls=drawn)
                 changed = True
         # Keep the physical slots still under the user's hand. Update their
         # colors and the selected card now, and apply sidebar order on release.

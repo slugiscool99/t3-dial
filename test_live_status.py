@@ -54,6 +54,23 @@ class LiveStatusTests(unittest.TestCase):
         self.assertEqual(self.live.poll(self.items, .103, fresh=True), b.items)
         self.assertIsNone(self.live.poll(b.items, .25))
 
+    def test_pull_requests_follow_what_t3_saw(self):
+        def link(*snapshots):
+            pulls = [{"number": n, "url": f"u{n}", "snapshot": s} for n, s in enumerate(snapshots, 1)]
+            self.db.execute("UPDATE orchestration_v2_projection_threads SET payload_json=? WHERE thread_id='A'",
+                            (json.dumps({"pullRequests": pulls}),))
+        ok = {"state": "open", "isDraft": False, "checksState": "passing", "mergeability": "mergeable"}
+        link({"state": "merged"}, ok, {**ok, "checksState": "failing"}, {**ok, "checksState": "pending"}, {**ok, "isDraft": True},
+             {**ok, "mergeability": "conflicting"}, {"state": "closed"}, None)
+        a = self.live.poll(self.items, 0)[0]
+        self.assertEqual(a.pulls, ((2, "ready"), (3, "broken"), (4, "pending"), (5, "draft"), (6, "broken"), (8, "pending"), (1, "merged")))
+        self.assertEqual(a.prs, ("u2", "u3", "u4", "u5", "u6", "u8"))
+        # One merged from the dial changes at once.
+        link(ok)
+        self.live.merged = {"u1"}
+        a = self.live.poll(self.items, 1)[0]
+        self.assertEqual((a.pulls, a.prs), (((1, "merged"),), ()))
+
     def test_created_thread_stays_until_a_scan_lists_it(self):
         made = Session("N", "Demo", "New thread", "idle", "", "2026-01-05")
         self.db.execute("INSERT INTO orchestration_v2_projection_threads VALUES ('N','2026-01-05','{}')")
