@@ -13,8 +13,22 @@ case "${1:-build}" in
     "$cli" core update-index
     "$cli" core install esp32:esp32@3.3.8
     "$cli" lib install 'GFX Library for Arduino@1.6.7'
+    rm -rf .local/data/staging  # 1.5 GB of downloads that are already unpacked.
     ;;
-  build) "$cli" compile --fqbn "$board" --output-dir .local/build firmware ;;
+  build)
+    # The firmware is public, so keep this folder's path out of it.
+    hide="-ffile-prefix-map=/$PWD=. -ffile-prefix-map=$PWD=."
+    "$cli" compile --clean --fqbn "$board" --output-dir .local/build \
+      --build-property "compiler.c.extra_flags=$hide" --build-property "compiler.cpp.extra_flags=$hide" firmware
+    # The copy that npx t3-dial installs: every part in one file, without the empty space at the end.
+    python3 - <<'PY'
+import hashlib
+from pathlib import Path
+sources = sorted([*Path("firmware").glob("*.ino"), *Path("firmware").glob("*.h")])
+Path("firmware/firmware.bin").write_bytes(Path(".local/build/firmware.ino.merged.bin").read_bytes().rstrip(b"\xff"))
+Path("firmware/source.sha256").write_text(hashlib.sha256(b"".join(p.read_bytes() for p in sources)).hexdigest() + "\n")
+PY
+    ;;
   upload) "$cli" upload -p "${2:?Specify the ESP32 port}" --fqbn "$board" --input-dir .local/build firmware ;;
   *) exit 2 ;;
 esac

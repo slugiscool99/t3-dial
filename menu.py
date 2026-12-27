@@ -225,6 +225,8 @@ class Actions(Screen):
                                    "starting": ("Starting…", "Get ready to talk"),
                                    "on": ("Listening", "Press to send")}.get(
                                        voice.state, ("Dictate", voice.error or "Talk to the agent"))), read]
+        if thread.status == "running":
+            items.append(Item("stop", "Stop", "End this turn"))
         several = len(thread.prs) > 1
         merged = False
         for url in thread.prs:
@@ -279,6 +281,8 @@ class Actions(Screen):
         elif name == "open":
             menu.open_on_mac = True
             menu.close()
+        elif name == "stop":
+            menu.run("Stopping", lambda: remote.stop(thread.id), "Stopped")
         elif name == "settle":
             menu.run("Settling", lambda: remote.settle(thread.id), leaves=True)
         elif name == "model":
@@ -465,8 +469,7 @@ class Ask(Screen):
     """One question. Later questions stack on top, so back returns to the last."""
     kind = "question"
     tone = "waiting"
-    start = 0
-    hint = "Tap glass to go back"  # It has no Back to choose.
+    start = 1  # The first answer, just after Back.
 
     def __init__(self, menu, request, questions, step=0, answers=None):
         super().__init__(menu)
@@ -499,10 +502,12 @@ class Ask(Screen):
             last = self.step + 1 == len(self.questions)
             items.append(Item("done", "Send" if last else "Next", f"{len(self.chosen)} selected"))
         items.append(Item("open", "Type it on Mac" if q.options else "Answer on Mac"))
-        return tuple(items)
+        return (Item("back", "Back"), *items)
 
     def press(self, item):
         q = self.question
+        if item.id == "back":
+            return self.menu.back()
         if item.id == "open":
             self.menu.open_on_mac = True
             return self.menu.close()

@@ -10,6 +10,12 @@ from live_status import LiveStatus
 from sessions import NEW, Browser, Session
 
 
+def setUpModule():
+    front = patch("dial.front", return_value=1)  # T3 is the app in front.
+    front.start()
+    unittest.addModuleCleanup(front.stop)
+
+
 class LiveStatusTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -18,6 +24,7 @@ class LiveStatusTests(unittest.TestCase):
         self.db = sqlite3.connect(path, isolation_level=None)
         self.addCleanup(self.db.close)
         self.db.executescript("""
+            CREATE TABLE orchestration_v2_projection_provider_threads(provider_thread_id, payload_json);
             CREATE TABLE orchestration_v2_projection_threads(thread_id, created_at, payload_json);
             CREATE TABLE orchestration_v2_projection_messages(
                 thread_id, role, updated_at, message_id INTEGER PRIMARY KEY, payload_json);
@@ -124,6 +131,27 @@ class LiveStatusTests(unittest.TestCase):
         self.assertEqual(self.live.read(self.items)["A"][0], "running")
         self.db.execute("INSERT INTO orchestration_v2_projection_runs VALUES (3,'B','starting','2026-01-06',NULL,2,'{}')")
         self.assertEqual(self.live.read(self.items)["B"][0], "running")
+
+    def test_a_step_only_the_user_can_do(self):
+        def tasks(*rows):
+            self.db.execute("DELETE FROM orchestration_v2_projection_provider_threads")
+            self.db.execute("INSERT INTO orchestration_v2_projection_provider_threads VALUES ('p', ?)",
+                            (json.dumps({"pendingBackgroundTasks": rows}),))
+        self.db.execute("""UPDATE orchestration_v2_projection_threads
+                           SET payload_json='{"activeProviderThreadId":"p"}' WHERE thread_id='A'""")
+        tasks({"taskId": "server"})
+        self.assertIsNone(self.live.poll(self.items, 0))
+        tasks({"taskId": "server"}, {"taskId": "sign in", "needsUserAction": True, "needsUserActionAt": "2026-01-05"})
+        # Like T3, show Working until the turn ends, then list it with the other threads, newest on top.
+        self.assertIsNone(self.live.poll(self.items, 1))
+        self.finish()
+        items = self.live.poll(self.items, 1.5)
+        self.assertEqual([(t.id, t.look) for t in items], [("B", "completed"), ("A", "needs")])
+        self.db.execute("INSERT INTO orchestration_v2_projection_runtime_requests VALUES ('A','pending','2026-01-06')")
+        self.assertEqual(self.live.poll(items, 2)[1].look, "waiting")
+        self.db.execute("DELETE FROM orchestration_v2_projection_runtime_requests")
+        tasks()
+        self.assertEqual(self.live.poll(items, 3)[1].look, "completed")
 
     def test_queued_and_cancelled_prompts_do_not_mask_a_finish(self):
         self.finish()

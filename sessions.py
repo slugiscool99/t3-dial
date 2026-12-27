@@ -31,6 +31,7 @@ class Session:
     pulls: tuple = ()  # (number, state) of each pull request to draw. See pull_state().
     git: bool = False
     unread: bool = False  # Finished since it was last open in T3.
+    needs: bool = False  # Its turn ended, but it waits for the user to act outside the thread.
 
     @property
     def active(self):
@@ -39,6 +40,8 @@ class Session:
     @property
     def look(self):
         """The state to draw. T3 marks a finished thread Done until it is opened."""
+        if self.needs and self.status != "waiting":
+            return "needs"
         return "done" if self.unread and self.status == "completed" else self.status
 
 
@@ -158,6 +161,7 @@ def threads(project, name):
         status = "waiting" if row.get("waitingForInput") else row["status"]
         items.append(Session(row["threadId"], name, row["title"] or "Untitled",
                              status, row["link"], row["updatedAt"],
+                             needs=any(b.get("needsUserAction") for b in row.get("pendingBackgroundTasks") or []),
                              prs=tuple(p["url"] for p in row.get("pullRequests") or []
                                        if p.get("state") not in ("merged", "closed"))))
     return items
@@ -192,6 +196,10 @@ def sidebar_facts(items, path=None):
               r.requested_at AS requested, r.completed_at AS completed,
               (SELECT max(q.created_at) FROM orchestration_v2_projection_runtime_requests q
                WHERE q.thread_id = t.thread_id AND q.status = 'pending') AS asked,
+              (SELECT max(json_extract(b.value, '$.needsUserActionAt'))
+               FROM orchestration_v2_projection_provider_threads p, json_each(p.payload_json, '$.pendingBackgroundTasks') b
+               WHERE p.provider_thread_id = json_extract(t.payload_json, '$.activeProviderThreadId')
+                 AND json_extract(b.value, '$.needsUserAction')) AS needed,
               (SELECT m.updated_at FROM orchestration_v2_projection_messages m
                WHERE m.thread_id = t.thread_id AND m.role = 'user'
                  AND json_extract(m.payload_json, '$.createdBy') = 'user'
@@ -235,9 +243,9 @@ def order_threads(items, path=None, shelf=None):
         if row["pinned"]:
             # Pins without a manual position follow the others, newest first.
             return (0, "0" + row["pin_key"] if row["pin_key"] else "1" + time_key(created), t.id)
-        if shelf and t.status == "running":
+        if shelf and t.status == "running" and not t.needs:
             return 2, time_key(max(created, millis(row["sent"]))), t.id
-        latest = max(created, *(millis(row[k]) for k in ("unsettled", "requested", "completed", "asked")))
+        latest = max(created, *(millis(row[k]) for k in ("unsettled", "requested", "completed", "asked", "needed")))
         key, dragged = time_key(latest), millis(row["dragged"])
         if row["drag_key"] and dragged and latest <= dragged:
             # A dragged thread keeps its place until something new happens in it.

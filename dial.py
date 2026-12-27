@@ -14,6 +14,7 @@ import serial
 from serial.tools.list_ports import comports
 
 from activity import Activity
+from dictation import front
 from live_status import LiveStatus
 import icons
 from link import Link
@@ -26,6 +27,8 @@ from sessions import NEW, Browser, DesktopSelection, order_threads, scan, open_t
 def find_port(serial_number):
     ports = [p.device for p in comports() if (p.vid, p.pid) == (0x303A, 0x1001)
              and (not serial_number or p.serial_number == serial_number)]
+    if not ports:
+        raise OSError("Waiting for your dial. Plug it in with its USB cable.")
     if len(ports) != 1:
         raise OSError("Expected one ESP32 USB device. Use --serial to select a dial.")
     return ports[0]
@@ -90,6 +93,9 @@ def run(usb, paths, pool, desktop=None, menu=None, live=None):
     cache = {}
     pending = None
     turn_target = None
+    waiting = None      # The thread to open once T3 is in front. Opening one always brings T3 forward.
+    away = False        # T3 was behind another app at the last look.
+    next_look = 0
     next_poll = next_ping = deadline = notice_until = scrolling_until = 0
     last_reply = monotonic()
     ready = False
@@ -152,7 +158,7 @@ def run(usb, paths, pool, desktop=None, menu=None, live=None):
         if desktop and not message:
             selected_id = desktop.poll(browser.items, now)
             if selected_id and browser.follow(selected_id):
-                turn_target = None
+                turn_target = waiting = None
                 notice_until = scrolling_until = 0
                 if menu.active and menu.thread.id != selected_id and not menu.busy:
                     menu.voice.leave()
@@ -254,8 +260,23 @@ def run(usb, paths, pool, desktop=None, menu=None, live=None):
         settled = (turn_target and shown and shown[0] == turn_target and not sent
                    and not usb.in_waiting and monotonic() >= switch_after
                    and not menu.voice.busy)  # Its keys are meant for the thread the Mac shows now.
-        if pressed or settled:
-            turn_target = None
+        if settled:
+            waiting, turn_target = turn_target, None
+            away, next_look = False, 0
+        if waiting and (menu.voice.busy or browser.selected.id != waiting):
+            waiting = None  # Dictation opens the thread itself.
+        arrived = False
+        if waiting and not pressed and now >= next_look:
+            try:
+                active = front()
+            except (OSError, subprocess.SubprocessError) as exc:
+                print("Couldn’t check the front app:", type(exc).__name__)
+                active = None
+            arrived = active and not away
+            # Coming back to T3 by choosing a thread there wins, so give that time to arrive.
+            away, next_look = not active, now + (.3 if active else .5)
+        if pressed or arrived:
+            turn_target = waiting = None
             try:
                 open_thread(browser.selected)
                 if desktop:

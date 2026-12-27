@@ -77,7 +77,7 @@ class PageTests(unittest.TestCase):
 
     def test_pull_requests_follow_the_project_name(self):
         def card(name, *pulls):
-            return screen.render(name, "Title", "idle", 0, (("idle", name, None),), pulls=pulls).crop((60, 120, 420, 150))
+            return screen.render(name, "Title", "idle", 0, (("idle", name, None),), pulls=pulls).crop((60, 104, 420, 136))
         def has(image, color):
             want = ImageColor.getrgb(color)
             return any(max(abs(a - b) for a, b in zip(want, p)) < 12 for p in image.get_flattened_data())
@@ -209,13 +209,12 @@ class PageTests(unittest.TestCase):
             for part in reader.parts(text):
                 self.assertLessEqual(reader.layout(part)[0], reader.ROWS)
 
-    def test_table_on_a_card(self):
+    def test_card_leaves_out_tables(self):
         text = "Two **plans**.\n\n| Plan | Cost |\n|---|---|\n| `Free` | $0 |\n\nPick one."
-        self.assertEqual(preview(text), "Two plans.\n\tPlan\tCost\n\tFree\t$0\nPick one.")
+        self.assertEqual(preview(text), "Two plans.")
         self.assertEqual(preview("No table\nhere"), "No table here")
-        for text in (text, "|a|\n|-|", "|" + "col|" * 9 + "\n|" + "-|" * 9 + "\n" + ("|" + "value|" * 9 + "\n") * 40):
-            for title in ("Short", "A title long enough to need two whole lines"):
-                screen.render("P", title, "completed", 0, (("completed", "P", None),), activity=(preview(text), "", ""))
+        self.assertEqual(preview("|a|b|\n|-|-|\n|c|d|\n\nPick one."), "Pick one.")
+        self.assertEqual(preview("|a|b|\n|-|-|\n|c|d|"), "a, b, c, d")
 
     def test_markdown_is_removed(self):
         words = reader.inline("**Bold:** see [this](http://x), `code` and *more*. 2 * 3 * 4")

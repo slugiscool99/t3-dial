@@ -70,7 +70,6 @@ fi
 "$uv" venv --quiet --managed-python --python 3.13 "$new/.venv"
 "$uv" pip install --quiet --python "$new/.venv/bin/python" -r "$source/requirements.txt"
 (cd "$new" && .venv/bin/python -c "import background, dial")
-rm -rf "$home/cache"
 
 stop
 rm -rf "$home/app"
@@ -81,7 +80,8 @@ cp -R "$source/T3 Dial.app" "$home/"
 python="$home/app/.venv/bin/python"
 
 echo "Looking for your dial…"
-if "$python" "$home/app/background.py" pair; then found=yes; else found=no; fi
+if "$python" "$home/app/background.py" pair "$source/firmware/firmware.bin"; then found=yes; else found=no; fi
+rm -rf "$home/cache"
 
 "$python" - "$agent" "$label" "$home/T3 Dial.app/Contents/MacOS/T3 Dial" "$python" "$home/app/background.py" "$log" <<'PY'
 import plistlib, sys

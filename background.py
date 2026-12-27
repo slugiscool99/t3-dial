@@ -13,6 +13,8 @@ from threading import Thread
 from time import monotonic, sleep, time
 import traceback
 
+import flash
+
 APP = Path(__file__).resolve().parent
 HOME = APP.parent
 SAVED = HOME / "serial"
@@ -45,28 +47,6 @@ def find_app(folder="/Applications"):
     """T3 Code's name depends on its release channel."""
     names = sorted(p.stem for p in Path(folder).glob("T3 Code*.app"))
     return "T3 Code (Beta)" if "T3 Code (Beta)" in names or not names else names[0]
-
-
-def pair(seconds=5):
-    """Return the serial number of the board that answers as a dial, or None.
-
-    Other ESP32 boards share its USB ID. Saving the serial keeps the helper off them.
-    """
-    from serial.tools.list_ports import comports
-    from dial import connect
-    for port in comports():
-        if (port.vid, port.pid) != (0x303A, 0x1001):
-            continue
-        try:
-            with connect(port.device) as usb:
-                end = monotonic() + seconds
-                while monotonic() < end:
-                    usb.write(b"PING\n")
-                    if usb.readline().startswith(b"DIAL1 "):
-                        return port.serial_number
-        except OSError:
-            continue
-    return None
 
 
 def version(text):
@@ -124,8 +104,12 @@ def keep_updated(log, output):
 
 
 def main():
-    if sys.argv[1:] == ["pair"]:
-        serial = pair()
+    if sys.argv[1] == "pair":
+        needed = json.loads((APP / "package.json").read_text())["firmware"]
+        try:
+            serial = flash.pair(HOME / "bin/uv", sys.argv[2], needed)
+        except (flash.Failed, OSError) as exc:
+            sys.exit(f"The dial is not ready: {exc}")
         if serial:
             SAVED.write_text(serial)
         sys.exit(not serial)

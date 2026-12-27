@@ -16,7 +16,8 @@ import vtk
 HERE = Path(__file__).resolve().parent
 OUT, PARTS = HERE / "images", HERE.parent / "enclosure"
 PAPER = "#eef0f4"
-BLACK, CUP, WHITE, ORANGE = "#30343c", "#59606e", "#f6f6f3", "#ff7a1a"
+BLACK, CUP, WHITE, ORANGE = "#1c1d20", "#59606e", "#ffffff", "#ff7a1a"
+RING = "#2b2d32"  # Black metal, light enough to stand out from the glass.
 SCALE = 3
 # Keep these in step with enclosure/build.py.
 TILT, DECK, DECK_Z, CUP_BOTTOM, BASE_R, BASE_Y = 35, -16, 40, -41, 44, 8.5
@@ -137,7 +138,7 @@ def glass(transform, folder, name="working"):
 
 def dial(folder, transform=None):
     t = transform or world()
-    parts = [turned([(35.5, -.2), (37.5, 0), (38.6, 0), (39.5, -1), (39.5, -13), (38.5, -14), (0, -14)], "#b9bec8", t, shine=.7),
+    parts = [turned([(35.5, -.2), (37.5, 0), (38.6, 0), (39.5, -1), (39.5, -13), (38.5, -14), (0, -14)], RING, t, shine=.7),
              disc(35.8, -1, 0, "#08090b", t, bevel=.1),
              disc(22, -25, -13.5, "#23262c", t),
              disc(24, -27.5, -25.9, "#17604a", t, bevel=.1),
@@ -163,7 +164,9 @@ def body():
 
 
 def base():
-    return stl("base", WHITE, vtk.vtkTransform())
+    a = stl("base", WHITE, vtk.vtkTransform())
+    a.GetProperty().SetAmbient(.52)  # Keeps its shaded side white.
+    return a
 
 
 def quarters(lift=0):

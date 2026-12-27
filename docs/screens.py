@@ -116,9 +116,13 @@ def main():
                              hint="Press to go back", title=menu.Reading.title)
     pictures = {
         "working": card("Rotate icons with the knob", 0,
-                        ("The icons lag behind fast turns, so I'm moving their animation onto the dial.", "Editing", "deck.h")),
-        "needs-input": card("Add a forecast endpoint", 4),
-        "done": card("Keep cart if payment fails", 5, (preview(SUMMARY), "", "64% context left"), ((42, "ready"),)),
+                        ("The icons lag behind fast turns because the Mac redraws them. I'm moving that "
+                         "animation onto the dial, so they follow your hand right away. Next I'll test it with quick spins.", "Editing", "deck.h",
+                         "can the project icons turn along with the knob?")),
+        "needs-input": card("Add a forecast endpoint", 4,
+                            ("", "", "Push to answer", "Which units should the API return by default?")),
+        "done": card("Keep cart if payment fails", 5, (preview(SUMMARY), "", "64% context left",
+                                                        "dont lose the cart when a payment fails"), ((42, "ready"),)),
         "new-thread": card(NEW.title, 8, ("", "Press to choose a project", "")),
         "actions": draw(code, menu_page),
         "dictate": draw(code, actions("on", "dictate")[0]),

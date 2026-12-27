@@ -137,11 +137,18 @@ def wait(check, seconds):
     return result
 
 
+def lsappinfo(*args):
+    return subprocess.run(["/usr/bin/lsappinfo", *args], capture_output=True, text=True, timeout=2).stdout
+
+
+@lru_cache(maxsize=1)  # The dial asks twice a second while it waits for T3.
+def app_info(app):
+    return lsappinfo("info", "-only", "bundleid,pid", app)
+
+
 def front():
     """T3's process ID when it is the frontmost app, else None."""
-    def ask(*args):
-        return subprocess.run(["/usr/bin/lsappinfo", *args], capture_output=True, text=True, timeout=2).stdout
-    info = ask("info", "-only", "bundleid,pid", ask("front").strip())
+    info = app_info(lsappinfo("front").strip())
     pid = re.search(r"\bpid ?= ?(\d+)", info)
     return int(pid[1]) if pid and f'"{BUNDLE}"' in info else None
 

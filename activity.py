@@ -37,18 +37,15 @@ def plain(text):
 
 
 def preview(text):
-    """Shorten a message for a card.
+    """Shorten a message to plain text for a card.
 
-    The first table keeps its rows, one per line with a tab before each cell. The rest is plain text.
+    Stop at the first table. A message that starts with one gives the text after it, or else its cells.
     """
     lines = text.splitlines()
     for start, end in reader.tables(lines).items():
-        before = "\n".join(lines[:start])
-        if len(before) > PREVIEW:
-            break
-        rows = ["".join("\t" + plain(x) for x in row) for row in reader.table(lines[start:end])[1]]
-        after = plain("\n".join(lines[end:])[:PREVIEW])
-        return "\n".join(x for x in (plain(before), *rows, after) if x)
+        before = plain("\n".join(lines[:start])[:PREVIEW])
+        return (before or plain("\n".join(lines[end:])[:PREVIEW])
+                or ", ".join(plain(x) for row in reader.table(lines[start:end])[1] for x in row if x)[:PREVIEW])
     return plain(text[:PREVIEW])
 
 
@@ -123,6 +120,7 @@ class Activity:
         self.thread = None
         self.next = 0
         self.summary = None
+        self.prompt = None, 0, ""  # The thread, when to look again, and what the user last sent there.
 
     def steps(self, thread_id):
         """Return this turn's steps, newest first."""
@@ -209,6 +207,49 @@ class Activity:
         """, (thread_id,))
         return rows[0][0] if rows else ""
 
+    def asked(self, thread_id, now):
+        """Return the last prompt the user wrote, leaving out those from other agents and schedules."""
+        key, due, text = self.prompt
+        if key == thread_id and now < due:
+            return text
+        rows = self.query("""
+            SELECT substr(json_extract(payload_json, '$.text'), 1, 1500) FROM orchestration_v2_projection_messages
+            WHERE thread_id = ? AND role = 'user'
+              AND coalesce(json_extract(payload_json, '$.createdBy'), 'user') = 'user'
+              AND json_extract(payload_json, '$.scheduledTaskId') IS NULL
+              AND json_extract(payload_json, '$.idleCompaction') IS NULL
+              AND trim(coalesce(json_extract(payload_json, '$.text'), '')) <> ''
+            ORDER BY created_at DESC LIMIT 1
+        """, (thread_id,))
+        if rows is not None:
+            text = plain(rows[0][0]) if rows else ""
+        elif key != thread_id:
+            text = ""
+        self.prompt = thread_id, now + REFRESH_SECONDS, text
+        return text
+
+    def question(self, thread_id):
+        """Return what a waiting thread asks as (command to approve, "", what to do, question)."""
+        unknown = "", "", "Answer on Mac", "Waiting for your answer"
+        rows = self.query("""
+            SELECT i.type, i.payload_json FROM orchestration_v2_projection_runtime_requests r
+            JOIN orchestration_v2_projection_turn_items i
+              ON i.node_id = r.node_id AND i.type IN ('user_input_request', 'approval_request')
+            WHERE r.thread_id = ? AND r.status = 'pending' ORDER BY r.created_at LIMIT 1
+        """, (thread_id,))
+        if not rows:
+            return unknown
+        kind, data = rows[0][0], json.loads(rows[0][1])
+        if kind == "approval_request":
+            text = data.get("prompt") or ""
+            wrapped = re.match(r"""\S*/?(?:ba|z)?sh -l?c (['"])(.*)\1$""", text, re.S)
+            ask = "Can I run this command?" if data.get("requestKind") == "command" else "Can I go ahead with this?"
+            return " ".join((wrapped[2] if wrapped else text)[:PREVIEW].split()), "", "Approve on Mac", ask
+        asked = data.get("questions") or []
+        if not asked:
+            return unknown
+        return "", "", "Push to answer" if asked[0].get("options") else "Answer on Mac", plain(asked[0]["question"])
+
     def room(self, thread_id):
         """Say how much of the agent's context window is left, or "" if T3 does not know."""
         rows = self.query("""
@@ -224,12 +265,25 @@ class Activity:
         return f"{max(0, 100 - round(used * 100 / most))}% context left"
 
     def poll(self, thread, now):
+        """Return (message, label, detail, the user's last prompt) for a thread, or None.
+
+        A waiting thread gives its question instead. See question().
+        """
+        if thread and thread.status == "waiting":
+            key = thread.id, thread.status
+            if key != self.thread or now >= self.next:
+                self.thread, self.next, self.summary = key, now + REFRESH_SECONDS, self.question(thread.id)
+            return self.summary
+        found = self.progress(thread, now)
+        prompt = self.asked(thread.id, now) if thread else ""
+        return (*(found or ("", "", "")), prompt) if found or prompt else None
+
+    def progress(self, thread, now):
         """Return (message, label, detail) for a thread, or None.
 
         A finished thread has no step, so its label is empty. Its detail is the context left.
         """
-        if not thread or thread.status == "waiting":
-            self.thread = None
+        if not thread:
             return None
         if thread.status != "running":
             key = thread.id, thread.status

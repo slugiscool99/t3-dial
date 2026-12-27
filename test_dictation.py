@@ -12,6 +12,12 @@ from test_menu import Now, choose, labels, thread
 T3 = 82
 
 
+def setUpModule():
+    front = patch("dial.front", return_value=1)  # T3 is the app in front.
+    front.start()
+    unittest.addModuleCleanup(front.stop)
+
+
 class Mac:
     """T3 as the helper sees it: the thread it shows, its microphone, and the keys it got."""
     def __init__(self, shows="t", listening=False, works=True):

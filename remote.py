@@ -171,6 +171,11 @@ def settle(thread_id):
     dispatch({"type": "thread.settle", "threadId": thread_id})
 
 
+def stop(thread_id):
+    """End the turn in progress and any tasks it delegated, like Stop in T3. Queued messages wait."""
+    dispatch({"type": "thread.stop", "threadId": thread_id})
+
+
 def models(thread_id):
     """The models this thread can change to, from every provider that is on, in T3's order."""
     db = (HOME / "userdata/statev2.sqlite").as_uri() + "?mode=ro"

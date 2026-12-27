@@ -9,6 +9,12 @@ import screen
 from sessions import NEW, Browser, Session, open_thread, scan
 
 
+def setUpModule():
+    front = patch("dial.front", return_value=1)  # T3 is the app in front.
+    front.start()
+    unittest.addModuleCleanup(front.stop)
+
+
 def item(key, status="completed", updated="2026-01-01"):
     return Session(key, "My Project", f"Thread {key}", status,
                    f"https://app.t3.codes/threads/machine/{key}", updated)
@@ -206,6 +212,8 @@ class IconTests(unittest.TestCase):
             middle = screen.badge("x", icons.find(folder)).getpixel((screen.ICON // 2, screen.ICON // 2))
             self.assertGreater(middle[0], 200)
             self.assertLess(middle[1], 60)
+        for name, letters in {"t3-dial": "TD", "launchpoint": "LA", "my_big app": "MB", "x": "X", "...": "?"}.items():
+            self.assertEqual(screen.letters(name), letters)
         self.assertEqual(screen.badge("...", ("/missing", 0)).size, (screen.ICON, screen.ICON))
 
 
@@ -316,6 +324,44 @@ class BridgeTests(unittest.TestCase):
             dial.run(usb, [], pool)
         opened.assert_called_once_with(items[-1])
         self.assertEqual(send.call_args_list[-1].args[2][1], "Thread D")
+
+    @patch("dial.secrets.randbelow", return_value=0)
+    @patch("dial.open_thread")
+    @patch("dial.send_frame")
+    @patch("dial.frame", side_effect=lambda card: card)
+    def test_turn_waits_until_t3_is_in_front(self, encode, send, opened, random):
+        import dial
+        from unittest.mock import Mock
+        from contextlib import redirect_stdout
+        from itertools import count
+        import io
+
+        # On coming back to T3, the user either does nothing or chooses thread A there.
+        for chosen in (None, "A"):
+            opened.reset_mock()
+            usb, pool, desktop = Mock(in_waiting=0), Mock(), Mock()
+            items = [item(k) for k in "ABC"]
+            pool.submit.return_value.result.return_value = items
+            desktop.poll.return_value = None
+            clock = count(0, .02)
+
+            def lines():
+                yield from (b"DIAL1 0", b"ACK 2", b"ACK 3", b"TURN 1", b"ACK 4", *[b""] * 40)
+                yield from (b"TURN 1", b"ACK 5", *[b""] * 40)
+                opened.assert_not_called()
+                front.return_value = 1
+                yield from [b""] * 20
+                desktop.poll.return_value = chosen
+                yield b""
+                desktop.poll.return_value = None
+                yield from (b"ACK 6", *[b""] * 60)
+                raise EOFError
+
+            usb.readline.side_effect = lines()
+            with patch("dial.front", return_value=None) as front, redirect_stdout(io.StringIO()), \
+                    patch("dial.monotonic", side_effect=lambda: next(clock)), self.assertRaises(EOFError):
+                dial.run(usb, [], pool, desktop)
+            self.assertEqual([c.args[0] for c in opened.call_args_list], [] if chosen else [items[2]])
 
 
 class DesktopSelectionTests(unittest.TestCase):

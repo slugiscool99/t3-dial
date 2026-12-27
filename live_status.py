@@ -45,7 +45,11 @@ class LiveStatus:
             SELECT t.thread_id, r.status, r.completed_at,
                    json_extract(t.payload_json, '$.lastVisitedAt') AS visited,
                    EXISTS (SELECT 1 FROM orchestration_v2_projection_runtime_requests q
-                           WHERE q.thread_id = t.thread_id AND q.status = 'pending') AS pending
+                           WHERE q.thread_id = t.thread_id AND q.status = 'pending') AS pending,
+                   EXISTS (SELECT 1 FROM orchestration_v2_projection_provider_threads p,
+                             json_each(p.payload_json, '$.pendingBackgroundTasks') b
+                           WHERE p.provider_thread_id = json_extract(t.payload_json, '$.activeProviderThreadId')
+                             AND json_extract(b.value, '$.needsUserAction')) AS needs
             FROM orchestration_v2_projection_threads t
             JOIN orchestration_v2_projection_runs r ON r.run_id = (
                 SELECT run_id FROM orchestration_v2_projection_runs
@@ -56,9 +60,11 @@ class LiveStatus:
             WHERE t.thread_id IN ({','.join('?' for _ in items)})
         """, [item.id for item in items])
         # T3 calls a thread unread when its last run ended after the last visit.
+        # It ignores background tasks, and so Needs you, until the turn ends.
         return {key: ("waiting" if pending else STATES.get(status),
-                      bool(completed and visited and millis(completed) > millis(visited)))
-                for key, status, completed, visited, pending in rows}
+                      bool(completed and visited and millis(completed) > millis(visited)),
+                      bool(needs) and STATES.get(status) != "running")
+                for key, status, completed, visited, pending, needs in rows}
 
     def pulls(self, items):
         """Return each thread's (open links, pull requests to draw). Open ones come first."""
@@ -102,7 +108,7 @@ class LiveStatus:
                            json_extract(payload_json, '$.deletedAt')) IS NULL
         """)
         return [replace(known[parent], id=key, title=title or "Untitled", status="idle", updated=updated or "",
-                        link=known[parent].link.rsplit("/", 1)[0] + "/" + quote(key, safe=""), prs=(), pulls=(), unread=False)
+                        link=known[parent].link.rsplit("/", 1)[0] + "/" + quote(key, safe=""), prs=(), pulls=(), unread=False, needs=False)
                 for key, parent, title, updated in rows if parent in known and key not in known]
 
     def poll(self, items, now, *, scrolling=False, fresh=False, turning=None):
@@ -142,9 +148,9 @@ class LiveStatus:
         result = [t for t in items if t.id not in gone]
         changed = bool(gone or new)
         for i, t in enumerate(result):
-            status, unread = statuses.get(t.id, (None, False))
-            if status and (status, unread) != (t.status, t.unread):
-                result[i] = replace(t, status=status, unread=unread)
+            status, unread, needs = statuses.get(t.id, (None, False, False))
+            if status and (status, unread, needs) != (t.status, t.unread, t.needs):
+                result[i] = replace(t, status=status, unread=unread, needs=needs)
                 changed = True
             prs, drawn = pulls.get(t.id, (t.prs, t.pulls))
             if (prs, drawn) != (t.prs, t.pulls):

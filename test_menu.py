@@ -10,7 +10,7 @@ from activity import Activity, Step, command, describe, plain
 import dial
 import remote
 import screen
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageChops, ImageColor, ImageDraw
 from menu import Ask, Comments, Menu, Merge
 from sessions import NEW, Project, Session, destinations, open_thread
 
@@ -19,6 +19,12 @@ URL = "https://github.com/o/r/pull/7"
 # Tests must never press keys on this Mac or ask for permission to.
 patch("dictation.allowed", return_value=False).start()
 patch("dictation.press").start()
+
+
+def setUpModule():
+    front = patch("dial.front", return_value=1)  # T3 is the app in front.
+    front.start()
+    unittest.addModuleCleanup(front.stop)
 
 
 class Now:
@@ -104,11 +110,29 @@ class MenuTests(unittest.TestCase):
         self.assertEqual(labels(self.opened(git=False)), ["Back", "Dictate", "Read messages", "Settle", "Change model", "Compact", "Fork"])
         menu = Menu(Now())
         menu.open(thread("running"), 0)
-        self.assertEqual(labels(menu), ["Back", "Dictate", "Read messages", "Create PR", "Change model", "Compact"])
+        self.assertEqual(labels(menu), ["Back", "Dictate", "Read messages", "Stop", "Create PR", "Change model", "Compact"])
         with patch("remote.pull_request", return_value=pr()):
             self.assertEqual(labels(self.opened(prs=(URL,)))[3:6], ["Comments", "Merge PR", "Settle"])
         with patch("remote.pull_request", return_value=pr(state="MERGED")):
             self.assertEqual(labels(self.opened(prs=(URL,)))[3], "Settle")
+
+    @patch("remote.dispatch")
+    def test_stop_a_running_turn(self, send):
+        menu = self.opened("running")
+        choose(menu, "Stop")
+        send.assert_called_once_with({"type": "thread.stop", "threadId": "t"})
+        self.assertEqual(menu.page().body, "Stopping…")
+        menu.poll(0)
+        self.assertEqual((menu.page().body, menu.page().tone), ("Stopped", "completed"))
+        # If the turn ends first, Stop leaves and Back is selected instead.
+        send.reset_mock()
+        menu = self.opened("running")
+        menu.turn(3, 0)
+        menu.sync([thread()])
+        self.assertNotIn("Stop", labels(menu))
+        menu.press(0)
+        self.assertFalse(menu.active)
+        send.assert_not_called()
 
     @patch("remote.settle")
     def test_settled_thread_is_not_shown_again(self, settle):
@@ -241,6 +265,20 @@ class MenuTests(unittest.TestCase):
         with patch("remote.pending", return_value=("r", questions)):
             menu.open(thread("waiting"), 0)
         return menu
+
+    def test_back_leaves_a_question(self):
+        options = remote.Option("A", "", "a"), remote.Option("B", "", "b")
+        menu = self.ask(*(remote.Question(x, x, x, options, False, 1) for x in ("one", "two")))
+        self.assertEqual(labels(menu)[0], "Back")
+        self.assertEqual(menu.page().items[menu.page().index].label, "A")
+        menu.press(1)
+        self.assertEqual(menu.page().body, "two")
+        menu.turn(-1, 2, stay=True)
+        menu.press(2)
+        self.assertEqual(menu.page().body, "one")
+        menu.turn(-1, 3, stay=True)
+        menu.leave(4)
+        self.assertFalse(menu.active)
 
     @patch("remote.answer")
     def test_answers_every_question_once(self, answer):
@@ -702,7 +740,7 @@ class MessageTests(unittest.TestCase):
             db = sqlite3.connect(path, isolation_level=None)
             db.execute("CREATE TABLE orchestration_v2_projection_messages(thread_id, role, created_at, payload_json)")
             for when, role, text in ((1, "assistant", "Old"), (2, "assistant", "**New** one"),
-                                     (3, "assistant", " "), (4, "user", "Thanks")):
+                                     (3, "assistant", " "), (4, "user", "**Thanks**")):
                 db.execute("INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?)",
                            ("t", role, when, json.dumps({"text": text})))
             db.execute("CREATE TABLE orchestration_v2_projection_threads(thread_id, active_provider_thread_id)")
@@ -710,14 +748,20 @@ class MessageTests(unittest.TestCase):
             db.execute("INSERT INTO orchestration_v2_projection_threads VALUES ('t', 'p')")
             activity = Activity(path)
             self.assertEqual(activity.last("t"), "**New** one")
-            self.assertEqual(activity.poll(thread(), 0), ("New one", "", ""))
-            self.assertIsNone(activity.poll(thread("waiting"), 1))
+            self.assertEqual(activity.poll(thread(), 0), ("New one", "", "", "Thanks"))
+            self.assertEqual(activity.poll(thread("waiting"), 1), ("", "", "Answer on Mac", "Waiting for your answer"))
             db.execute("INSERT INTO orchestration_v2_projection_provider_threads VALUES ('p', '{}')")
             self.assertEqual(activity.room("t"), "")
             for used, left in ((0, 100), (163938, 84), (1000000, 0), (1200000, 0)):
                 db.execute("UPDATE orchestration_v2_projection_provider_threads SET payload_json = ?",
                            (json.dumps({"contextUsage": {"usedTokens": used, "maxTokens": 1000000}}),))
-                self.assertEqual(activity.poll(thread(), used + 10), ("New one", "", f"{left}% context left"))
+                self.assertEqual(activity.poll(thread(), used + 10), ("New one", "", f"{left}% context left", "Thanks"))
+            # Only the user's own words count, not another agent's or a schedule's.
+            for when, extra in ((5, {"createdBy": "agent"}), (6, {"scheduledTaskId": "s"}), (7, {"idleCompaction": {}})):
+                db.execute("INSERT INTO orchestration_v2_projection_messages VALUES ('t', 'user', ?, ?)",
+                           (when, json.dumps({"text": "Not me", **extra})))
+            self.assertEqual(activity.asked("t", 2e6), "Thanks")
+            self.assertEqual(activity.asked("other", 2e6), "")
             activity.conn.close()
             db.close()
 
@@ -756,7 +800,7 @@ class ActivityTests(unittest.TestCase):
                 ([blank], ("", "Thinking", ""))):
             with patch.object(activity, "steps", return_value=[Step("", *x) for x in newest_first]):
                 activity.next = 0
-                self.assertEqual(activity.poll(thread("running"), 1), expected)
+                self.assertEqual(activity.progress(thread("running"), 1), expected)
 
     def test_only_the_current_turn(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -772,23 +816,61 @@ class ActivityTests(unittest.TestCase):
             conn.commit()
             conn.close()
             activity = Activity(path)
-            self.assertEqual(activity.poll(thread("running"), 0), ("New", "Running", "ls"))
+            self.assertEqual(activity.poll(thread("running"), 0), ("New", "Running", "ls", ""))
             self.assertIsNone(activity.poll(thread(), 9))
             self.assertEqual([s.detail for s in activity.steps("t")], ["ls", "New"])
             activity.conn.close()
 
+    def test_waiting_card_asks_its_question(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "db"
+            conn = sqlite3.connect(path, isolation_level=None)
+            conn.execute("CREATE TABLE orchestration_v2_projection_runtime_requests(node_id, thread_id, status, created_at)")
+            conn.execute("CREATE TABLE orchestration_v2_projection_turn_items(node_id, type, payload_json)")
+            conn.execute("CREATE TABLE orchestration_v2_projection_messages(thread_id, role, created_at, payload_json)")
+            conn.execute("INSERT INTO orchestration_v2_projection_messages VALUES ('t', 'user', 1, ?)",
+                         (json.dumps({"text": "Go"}),))
+            conn.execute("INSERT INTO orchestration_v2_projection_runtime_requests VALUES ('n', 't', 'pending', 1)")
+            activity = Activity(path)
+            self.assertEqual(activity.poll(thread("waiting"), 0), ("", "", "Answer on Mac", "Waiting for your answer"))
+            choices = [{"label": "Red"}, {"label": "Blue"}]
+            for now, (kind, data, expected) in enumerate((
+                    ("user_input_request", {"questions": [{"question": "Which **color**?", "options": choices}]},
+                     ("", "", "Push to answer", "Which color?")),
+                    ("user_input_request", {"questions": [{"question": "Why?"}]}, ("", "", "Answer on Mac", "Why?")),
+                    ("approval_request", {"requestKind": "command", "prompt": "/bin/zsh -lc 'npm test'"},
+                     ("npm test", "", "Approve on Mac", "Can I run this command?"))), 1):
+                conn.execute("DELETE FROM orchestration_v2_projection_turn_items")
+                conn.execute("INSERT INTO orchestration_v2_projection_turn_items VALUES ('n', ?, ?)", (kind, json.dumps(data)))
+                self.assertEqual(activity.poll(thread("waiting"), now), expected)
+            activity.conn.close()
+            conn.close()
+
     def test_card_clears_the_ring(self):
         card = ("A long project name " * 3, "Mmmm wwww " * 20)
-        live = ("wwww mmmm " * 40, "Searching the web", "m" * 80)
+        live = ("wwww mmmm " * 40, "Searching the web", "m" * 80, "wwww mmmm " * 40)
         middle = Image.new("L", (480, 480), 255)
         ImageDraw.Draw(middle).ellipse((40, 40, 440, 440), fill=0)
-        for state, activity in (("running", live), ("completed", None), ("waiting", None)):
+        for state, activity in (("running", live), ("completed", None)):
             # The status follows the edge on purpose. Text must stay clear of it.
             with (patch.object(screen.Canvas, "ring"), patch.object(screen.Canvas, "rails"),
                   patch.object(screen.Canvas, "arc"), patch.object(screen.Canvas, "curve")):
                 image = screen.render(*card, state, 4, ((state, "p", None),) * 9, activity=activity)
             edge = ImageChops.multiply(image.convert("L").point(lambda v: 255 * (v > 40)), middle)
             self.assertIsNone(edge.getbbox(), state)
+
+    def test_question_fills_the_glass_below_the_icons(self):
+        allowed = Image.new("L", (480, 480), 255)
+        draw = ImageDraw.Draw(allowed)
+        draw.ellipse((27, 27, 453, 453), fill=0)
+        draw.rectangle((0, 0, 480, screen.ASK_TOP - 1), fill=255)
+        with patch.object(screen.Canvas, "ring"), patch.object(screen, "project_line"):
+            for question, command in (("Why?", ""), ("wwww mmmm " * 60, ""), ("Can I run this command?", "git " * 90)):
+                image = screen.background("P", "T", "waiting", 0, (("waiting", "P", None),), "",
+                                          (command, "", "Push to answer", question))
+                lit = image.convert("L").point(lambda v: 255 * (v > 40))
+                self.assertEqual(image.getpixel((60, 240)), ImageColor.getrgb(screen.STATES["waiting"][1]))
+                self.assertIsNone(ImageChops.multiply(lit, allowed).getbbox(), question)
 
     def test_status_stays_on_the_bottom_edge(self):
         blank = screen.Canvas()
@@ -797,8 +879,10 @@ class ActivityTests(unittest.TestCase):
         draw = ImageDraw.Draw(allowed)
         draw.pieslice((6, 6, 474, 474), 25, 155, fill=0)
         draw.ellipse((44, 44, 436, 436), fill=255)
-        for state, activity in (("running", ("Hi", "Searching the web", "m" * 80)), ("waiting", None)):
+        draw.rectangle((65, 142, 69, 366), fill=0)  # The bar beside the prompt.
+        for state, activity in (("running", ("Hi", "Searching the web", "m" * 80)), ("done", None)):
             with patch.object(screen.Canvas, "text"), patch.object(screen.Canvas, "ring"), \
+                    patch.object(screen, "beside", return_value=172), \
                     patch.object(screen.Canvas, "rails"), patch.object(screen.Canvas, "neighbors"):
                 image = screen.render("P", "Status only", state, 0, ((state, "p", None),), activity=activity)
             lit = image.convert("L").point(lambda v: 255 * (v > 40))
@@ -806,22 +890,27 @@ class ActivityTests(unittest.TestCase):
             self.assertIsNone(ImageChops.multiply(lit, allowed).getbbox(), state)
 
     def test_message_fills_the_glass_without_losing_words(self):
-        text = "Read https://example.com/" + "path/" * 20 + " and then reply. " + "word " * 12
-        lines = screen.round_lines(text, screen.font(21), 196, 408)
+        text = "Read https://example.com/" + "path/" * 20 + " and then reply. " + "word " * 5
+        face = screen.font(23)
+        lines = screen.round_lines(text, face, 80, 142)
         self.assertEqual("".join("".join(lines).split()), "".join(text.split()))
-        lines = screen.round_lines("word " * 200, screen.font(21), 228, 408)
+        lines = screen.round_lines("word " * 200, face, 80, 184)
         self.assertEqual(len(lines), 6)
         self.assertTrue(lines[-1].endswith("…"))
+        self.assertEqual(len(screen.round_lines("word " * 200, face, 97, 142, 4)), 4)
 
     def test_text_keeps_its_size(self):
         sizes = set()
-        def note(canvas, y, lines, face, *args, **kwargs):
+        def note(canvas, lines, face, left, top, color):
             sizes.add((face.size, face.getname()))
-        with patch.object(screen.Canvas, "lines", note):
+            return top + len(lines) * screen.LINE
+        with patch.object(screen, "beside", note):
             for title in ("Short", "A much longer thread title " * 5):
                 for message in ("", "Done.", "A long reply that goes on " * 30):
-                    screen.render("P", title, "completed", 0, (("completed", "P", None),), activity=(message, "", ""))
-        self.assertEqual({size for size, _ in sizes}, {28, 21})
+                    for prompt in ("", "Fix it", "Please change the way that " * 30):
+                        screen.render("P", title, "completed", 0, (("completed", "P", None),),
+                                      activity=(message, "", "", prompt))
+        self.assertEqual({size for size, _ in sizes}, {23})
 
     def test_only_live_details_reuse_a_frame_number(self):
         a = ("t", ("P", "T", "running", 0, (), "", 1, None, ("m", "Running", "a")))

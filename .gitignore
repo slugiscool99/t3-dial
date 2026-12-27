@@ -4,6 +4,7 @@
 __pycache__/
 .DS_Store
 *.bin
+!firmware/firmware.bin
 firmware/build/
 AGENTS.md
 CLAUDE.md

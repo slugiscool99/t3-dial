@@ -20,6 +20,7 @@ class SidebarOrderTests(unittest.TestCase):
         self.db = sqlite3.connect(self.path, isolation_level=None)
         self.addCleanup(self.db.close)
         self.db.executescript("""
+            CREATE TABLE orchestration_v2_projection_provider_threads(provider_thread_id, payload_json);
             CREATE TABLE orchestration_v2_projection_threads(thread_id, created_at, payload_json);
             CREATE TABLE orchestration_v2_projection_messages(
                 thread_id, role, updated_at, message_id INTEGER PRIMARY KEY, payload_json);

@@ -31,26 +31,20 @@ class BackgroundTests(unittest.TestCase):
             (Path(folder) / "T3 Code (Beta).app").mkdir()
             self.assertEqual(background.find_app(folder), "T3 Code (Beta)")
 
-    def test_pairs_with_the_board_that_answers(self):
-        def port(name, pid=0x1001):
-            return MagicMock(device=name, vid=0x303A, pid=pid, serial_number=name.upper())
-
-        def connect(name):
-            if name == "busy":
-                raise OSError
-            usb = MagicMock()
-            usb.__enter__.return_value.readline.return_value = b"DIAL1 0 touch=1\n" if name == "dial" else b"boot\n"
-            return usb
-        ports = [port("other", 2), port("busy"), port("board"), port("dial")]
-        with patch("serial.tools.list_ports.comports", return_value=ports), patch("dial.connect", connect):
-            self.assertEqual(background.pair(.01), "DIAL")
-            ports.pop()
-            self.assertIsNone(background.pair(.01))
-
     def test_firmware_version_is_the_same_everywhere(self):
         needed = json.loads(Path("package.json").read_text())["firmware"]
         for path in ("dial.py", "firmware/firmware.ino"):
             self.assertEqual({int(n) for n in re.findall(r"deck=(\d+)", Path(path).read_text())}, {needed}, path)
+
+    def test_packaged_firmware_is_built_from_this_source(self):
+        sources = sorted([*Path("firmware").glob("*.ino"), *Path("firmware").glob("*.h")])
+        digest = hashlib.sha256(b"".join(p.read_bytes() for p in sources)).hexdigest()
+        self.assertEqual(Path("firmware/source.sha256").read_text().strip(), digest, "Run scripts/arduino build")
+        image = Path("firmware/firmware.bin").read_bytes()
+        needed = json.loads(Path("package.json").read_text())["firmware"]
+        self.assertIn(b"deck=%d" % needed, image)
+        self.assertNotIn(b"/Users/", image)
+        self.assertEqual((image[0], image[0x8000:0x8002], image[0x10000]), (0xE9, b"\xaaP", 0xE9))
 
     def check(self, version="1.10.0", firmware=5, damaged=False):
         """Check twice for updates. Return how many installs and downloads that caused."""

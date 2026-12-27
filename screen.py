@@ -12,6 +12,7 @@ import icons
 STATES = {
     "running": ("Working", "#70ceff"),
     "waiting": ("Needs input", "#ffbf62"),
+    "needs": ("Needs you", "#a585ff"),  # Left something only the user can do, such as a sign-in.
     "completed": ("Finished", "#6de7b6"),
     "done": ("Done", "#6de7b6"),  # Finished, but not opened in T3 yet.
     "failed": ("Failed", "#ff786e"),
@@ -25,10 +26,10 @@ BLACK = "#000000"
 INK = "#071021"
 QUIET = "#4d586b"
 # Threads worth spotting from across the desk.
-LIVE = ("running", "waiting", "failed", "done")
+LIVE = ("running", "waiting", "needs", "failed", "done")
 SCALE = 3
 ICON = 84
-ICON_ROW = 64, 84  # Size on a card, and height of the middle.
+ICON_ROW = 52, 74  # Size on a card, and height of the middle.
 # Icons by distance from the current thread: share of the full size, distance
 # from the middle, drop and brightness. The last one has faded out.
 # Keep in step with firmware/deck.h.
@@ -39,7 +40,10 @@ TITLE_WIDTH = 350
 GAUGE_DIM = 13 / 32  # Keep in step with Wheel::DIM in firmware/wheel.h.
 MENU_PLACE = 144, 244
 RIM = 215     # Radius of the status along the bottom edge.
-INSIDE = 194  # Text within this radius stays clear of the status.
+TEXT_LEFT, TEXT_TOP, TEXT_BOTTOM = 80, 142, 366  # Where a card's text goes.
+TEXT_EDGE = 190  # Radius of its right edge.
+LINE = 30
+ASK_TOP = 146  # Where the color of a question starts, below the icons that the dial moves.
 REACH = 58    # Furthest the status goes from the bottom, in degrees.
 
 
@@ -121,9 +125,15 @@ def title_lines(text):
     return face, [fit(line, face, TITLE_WIDTH) for line in lines[:3]]
 
 
+def letters(project):
+    """The first letters of a name's first two words, or the first two of a single word."""
+    words = re.findall(r"[^\W_]+", project)
+    return ("".join(word[0] for word in words[:2]) if len(words) > 1 else words[0][:2] if words else "?").upper()
+
+
 @lru_cache(maxsize=512)
 def badge(project, icon, size=ICON):
-    """Draw the project icon, or its initial on a color derived from its name."""
+    """Draw the project icon, or two letters on a color derived from its name."""
     big = size * SCALE
     image = icons.load(icon) if icon else None
     if image:
@@ -136,8 +146,7 @@ def badge(project, icon, size=ICON):
     else:
         hue = zlib.crc32(project.encode()) % 360
         tile = Image.new("RGBA", (big, big), f"hsl({hue}, 45%, 38%)")
-        initial = next((c for c in project if c.isalnum()), "?").upper()
-        ImageDraw.Draw(tile).text((big / 2, big / 2), initial, font=font(big * 11 // 20, "Bold"),
+        ImageDraw.Draw(tile).text((big / 2, big / 2), letters(project), font=font(big * 9 // 20, "Bold"),
                                   anchor="mm", fill=WHITE)
     mask = Image.new("L", (big, big))
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, big - 1, big - 1), big * .235, fill=255)
@@ -307,21 +316,23 @@ def background(project, title, state, index, threads, notice, activity, pulls=()
     """Everything but the icons, kept so that moving them stays fast."""
     label, accent = STATES.get(state, STATES["idle"])
     count = len(threads)
-    message, step, detail = activity or ("", "", "")
+    message, step, detail, prompt = (*(activity or ()), "", "", "", "")[:4]
     step = step or label
     c = Canvas()
     # Only threads that are live, broken or not yet seen get a color.
     c.ring([None if t[2] == icons.PLUS else STATES[t[0]][1] if t[0] in LIVE else QUIET for t in threads],
            index if marker else None, accent)
+    if state == "waiting" and count:
+        return asking(c, title, pulls, prompt or title, message, notice or detail or label, accent)
     # Only a thread that needs you or has news gets a solid label.
-    pill = state in ("waiting", "failed", "done") and not notice
+    pill = state in ("waiting", "needs", "failed", "done") and not notice
     face = font(20, "Semibold")
     if notice:
         runs = [(notice, WHITE)]
     elif not count:
         runs = []
     elif pill:
-        runs = [(label, INK)] + ([(" " * 7 + detail, MUTED)] if detail else [])
+        runs = [(label, INK)] + ([(" " * 7 + detail, MUTED)] if detail and state != "needs" else [])
     else:
         runs = [(step, accent)]
         room = math.radians(REACH * 2) * RIM - face.getlength(step + "  ")
@@ -334,92 +345,74 @@ def background(project, title, state, index, threads, notice, activity, pulls=()
         c.rails(half + (9 if pill else 5), accent)
     c.finish()
     c.curve(runs, 20)
-    project_line(c, 136, project, pulls, font(20, "Semibold"), 320)
     if not count:
         # Nothing to turn through yet, only news about the helper itself.
+        project_line(c, 136, project, pulls, face, 320)
         face, lines = title_lines(title)
         c.lines(239, lines, face, gap=5)
         return c.image
+    if not project:
+        c.text(230, title, font(40, "Bold"))  # The card for a new thread.
+        return c.image
     # One size and place for each kind of text, so nothing jumps between threads.
-    face, lines, whole = paragraph(title, (28,), 370, 68, "Bold")
-    if whole:
-        lines = balance(title, face, lines, 370)
-    c.lines(152 + len(lines) * 16, lines, face, gap=4)
+    # Without a prompt from the user, the title takes its place.
+    project_line(c, 118, title if prompt else project, pulls, font(18, "Semibold"), 280)
+    face, top = font(23, "Semibold"), TEXT_TOP
+    lines = round_lines(prompt or title, face, TEXT_LEFT, top, 4 if message else 6)
+    end = beside(c, lines, face, TEXT_LEFT, top, WHITE)
+    c.draw.rounded_rectangle((TEXT_LEFT - 15, top + 3, TEXT_LEFT - 11, end - 3), 2, fill=accent)
     if message:
-        written(c, message, 164 + len(lines) * 32)
+        face, top = font(23), end + 12
+        beside(c, round_lines(message, face, TEXT_LEFT, top), face, TEXT_LEFT, top, MUTED)
     return c.image
 
 
-def written(c, message, top, bottom=408):
-    """Draw the start of a message, and its table if it has one. See activity.preview()."""
-    lines = message.split("\n")
-    rows = [x[1:].split("\t") for x in lines if x.startswith("\t")]
-    before = "" if lines[0].startswith("\t") else lines[0]
-    face = font(21)
-    step = face.size + 6
-    if before:
-        found = round_lines(before, face, top, top + 2 * step if rows else bottom)
-        c.lines(top + len(found) * step / 2, found, face, TEXT)
-        top += len(found) * step + 6
-    if not rows:
-        return
-    top = small_table(c, rows, top, bottom)
-    after = "" if lines[-1].startswith("\t") or len(lines) == 1 else lines[-1]
-    if after and top + step <= bottom:
-        found = round_lines(after, face, top, bottom)
-        c.lines(top + len(found) * step / 2, found, face, TEXT)
+def asking(c, title, pulls, question, command, button, accent):
+    """Fill the glass below the title with color, so a question stands out from across the desk."""
+    start = math.asin((ASK_TOP - 240) / 211)
+    arc = [start + (math.pi - 2 * start) * i / 240 for i in range(241)]
+    # Pillow's own chord leaves a stray band at the top.
+    c.draw.polygon([((240 + 211 * math.cos(a)) * SCALE, (240 + 211 * math.sin(a)) * SCALE) for a in arc], fill=accent)
+    label = font(22, "Bold")
+    half = label.getlength(button) / 2 + 24
+    c.box(240 - half, 370, 240 + half, 414, INK)
+    c.finish()
+    project_line(c, 118, title, pulls, font(18, "Semibold"), 280)
+    c.text(392, button, label, accent)
+    room = 196 - (62 if command else 0)
+    face, lines, _ = paragraph(question, (34, 30, 26, 23), 330, room, "Bold")
+    tall = len(lines) * (face.size + 6)
+    small, more, _ = paragraph(command, (19,), 320, 50, "Medium") if command else (face, [], True)
+    top = ASK_TOP + 14 + (room - tall) / 2
+    c.lines(top + tall / 2, lines, face, INK)
+    c.lines(top + tall + 12 + len(more) * 12.5, more, small, INK)
+    return c.image
 
 
-def small_table(c, rows, top, bottom):
-    """Draw as much of a table as fits, one line per row. Return the height below it."""
-    tall, gap = 25, 16
-    fits = max(2, int((bottom - 30 - top) // tall))
-    shown = rows[:fits]
-    end = top + len(shown) * tall
-    far = max(abs(top - 240), abs(end - 240))
-    room = min(364, 2 * math.sqrt(INSIDE ** 2 - far ** 2))
-    head, face, first = font(16, "Semibold"), font(18), font(18, "Semibold")
-    looks = [[(head, MUTED)] * len(rows[0])] + [[(first, WHITE)] + [(face, TEXT)] * (len(rows[0]) - 1)] * len(shown)
-    count = len(rows[0])
-    while True:
-        # Leave out the last columns when there are too many to read.
-        wants = [max(looks[i][n][0].getlength(row[n]) for i, row in enumerate(shown)) for n in range(count)]
-        widths = share(wants, room - gap * (count - 1))
-        if count == 1 or all(w >= min(want, 64) for w, want in zip(widths, wants)):
-            break
-        count -= 1
-    total = sum(widths) + gap * (count - 1)
-    for i, row in enumerate(shown):
-        x = 240 - total / 2
-        for value, wide, (look, color) in zip(row, widths, looks[i]):
-            c.draw.text((x, top + i * tall + tall / 2 - 1), fit(value, look, wide + 1), font=look, anchor="lm", fill=color)
-            x += wide + gap
-        if not i:
-            c.draw.line((240 - total / 2, top + tall - 1, 240 + total / 2, top + tall - 1), fill="#36404f")
-    if len(rows) > len(shown):
-        left = len(rows) - len(shown)
-        c.text(end + 12, f"+{left} more row{'s' if left > 1 else ''}", font(16, "Semibold"), MUTED)
-        return bottom
-    return end + 6
+def beside(c, lines, face, left, top, color):
+    """Draw lines from a straight left edge. Return the height below them."""
+    for line in lines:
+        c.draw.text((left, top + LINE / 2), line, font=face, anchor="lm", fill=color)
+        top += LINE
+    return top
 
 
-def round_lines(text, face, top, bottom):
-    """Wrap text to the round glass between two heights."""
-    step, words, lines = face.size + 6, text.split(), []
-    for i in range(int((bottom - top) // step)):
-        y = top + i * step
-        far = max(abs(y - 240), abs(y + step - 240))
-        width, line = min(380, 2 * math.sqrt(INSIDE ** 2 - far ** 2)), ""
+def round_lines(text, face, left, top, most=99):
+    """Wrap text between a straight left edge and the curve of the glass."""
+    words, lines = text.split(), []
+    while words and len(lines) < most and top + LINE <= TEXT_BOTTOM:
+        far = max(abs(top - 240), abs(top + LINE - 240))
+        width, line = 240 + math.sqrt(TEXT_EDGE ** 2 - far ** 2) - left, ""
         while words and face.getlength((line + " " + words[0]).strip()) <= width:
             line = (line + " " + words.pop(0)).strip()
         if words and not line:
             # Break a path or link that is wider than the whole line.
             cut = next(n for n in range(len(words[0]), 0, -1) if n == 1 or face.getlength(words[0][:n]) <= width)
             line, words[0] = words[0][:cut], words[0][cut:]
-        if line:
-            lines.append(line)
-    if words:
-        last = lines[-1].rstrip(".,;: ")
+        lines.append(line)
+        top += LINE
+    if words and lines:
+        last = lines[-1].rstrip(".,;:… ")
         while face.getlength(last + "…") > width:
             last = last[:-1]
         lines[-1] = last + "…"
